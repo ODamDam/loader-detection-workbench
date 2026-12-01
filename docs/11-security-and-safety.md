@@ -66,6 +66,10 @@
   multipart 크기·form memory·part 개수 제한을 적용한다.
 - Jinja escaping과 CSP, frame deny, no-sniff, Referrer-Policy same-origin(다른 사이트로는 보내지 않음), no-store 응답 헤더를
   유지한다. 사용자 문자열을 safe HTML로 표시하지 않는다.
+- frame deny(`frame-ancestors 'none'`, `X-Frame-Options: DENY`)의 유일한 예외는 성공(200)한
+  `/cases/<CASE>/workspace/report.html` 응답이다. 보고서 탭의 `sandbox` iframe 미리보기를 위해 이 응답만
+  `frame-ancestors 'self'`, `X-Frame-Options: SAMEORIGIN`을 보내 같은 출처의 삽입만 허용한다. 다른 출처의
+  삽입은 계속 거부하고, `report.md`·오류 응답·그 밖의 모든 화면은 frame deny를 유지한다.
 - 업로드 파일명은 경로로 사용하지 않는다. bytes는 OS 임시 디렉터리의 생성된
   이름에 staging하고 기존 Manual Evidence Service에 전달한 뒤 모든 결과에서
   임시 디렉터리를 제거한다.

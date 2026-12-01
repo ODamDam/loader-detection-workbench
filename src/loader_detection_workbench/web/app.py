@@ -136,12 +136,21 @@ def create_app(
 
     @app.after_request
     def secure_response(response: Response) -> Response:
+        # Only the HTML report may be framed, and only by this origin (the
+        # workspace report tab's sandboxed preview). Every other response,
+        # including the Markdown export and error pages, still refuses framing.
+        framable = (
+            request.endpoint == "web.workspace_report"
+            and (request.view_args or {}).get("fmt") == "html"
+            and response.status_code == 200
+        )
+        frame_ancestors = "'self'" if framable else "'none'"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; object-src 'none'; base-uri 'none'; "
-            "frame-ancestors 'none'; form-action 'self'"
+            f"frame-ancestors {frame_ancestors}; form-action 'self'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN" if framable else "DENY"
         # "no-referrer" makes browsers send `Origin: null` on same-site form POSTs,
         # which the origin check above rejects; "same-origin" still sends nothing
         # to other sites.
