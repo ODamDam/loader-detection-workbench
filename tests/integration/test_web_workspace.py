@@ -149,3 +149,27 @@ def test_report_tab_serves_confirmed_report(client: FlaskClient, root: Path) -> 
     assert markdown.status_code == 200
     assert "attachment" in markdown.headers["Content-Disposition"]
     assert _get(client, WS + "/report.pdf").status_code == 404
+
+
+def test_report_preview_is_framable_only_by_same_origin(client: FlaskClient) -> None:
+    # The HTML report is the one response the workspace may frame, and only
+    # from this origin; the global policy stays "no framing" everywhere else.
+    html = _get(client, WS + "/report.html")
+    assert html.headers["X-Frame-Options"] == "SAMEORIGIN"
+    csp = html.headers["Content-Security-Policy"]
+    assert "frame-ancestors 'self'" in csp
+    assert "frame-ancestors 'none'" not in csp
+    assert csp.startswith("default-src 'self'")
+
+    for path in (WS + "/report.md", WS + "?tab=report", WS + "/report.pdf"):
+        response = _get(client, path)
+        assert response.headers["X-Frame-Options"] == "DENY", path
+        assert "frame-ancestors 'none'" in response.headers[
+            "Content-Security-Policy"
+        ], path
+
+    page = _get(client, WS + "?tab=report").text
+    frame = re.search(r'<iframe class="report-frame"[^>]*>', page)
+    assert frame is not None
+    assert " sandbox " in frame.group(0)
+    assert f'src="{WS}/report.html"' in frame.group(0)
