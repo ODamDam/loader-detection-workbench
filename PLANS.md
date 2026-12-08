@@ -3,6 +3,23 @@
 > 11월 기준선: Notion「11월 최종 구현 계획 v1 — 2026-11-11~11-22」, ADR-022.
 > 기능 동결 2026-11-22, 11/23–29는 Unseen 평가·버그 수정·문서화만 수행한다.
 
+## 2026-12-08 T2 공개·자체 탐지 룰 비교 (지도교수 피드백 반영)
+
+Status: `in_progress` — 구현·소규모 검증 완료, 전체 22 Case 비교 실행은 별도 승인 대기
+
+- 승인 범위(2026-12-08): 공개 룰 다운로드(SigmaHQ, Elastic·signature-base·YARA-Rules YARA), 선정 기준 v1
+  확정, 기능 동결 부분 해제는 독립 비교 스크립트·외부 룰 로딩·엔진 재사용·집계·테스트·문서에 한정. 기존 엔진의
+  매칭 의미, 동결 룰, DB 스키마·데이터, Benchmark·Run, 확정 소견, 보고서는 바꾸지 않는다. VM·샘플 실행·LLM 호출
+  없음.
+- 공개 룰은 저장소 밖 `workbench-public-rules`(원문 미커밋). 선정 기준 `SELECTION-CRITERIA.md`, 동결 manifest
+  `frozen/ruleset-manifest-v1.json`(SHA-256 `23b12ade…0c5e`, 2026-12-08T11:43:11Z, 비교 실행 전). Sigma
+  1,562(high·critical 859), 패밀리 YARA 3파일·4룰, Elastic Windows YARA 749파일·2,099룰, 자체 YARA 6·Sigma 6.
+- 구현: `experiments/ruleset_compare/`(읽기 전용 Project 조회, 비교 상태 MATCH·NO_MATCH·NOT_EVALUABLE·
+  PARTIAL·UNSUPPORTED·ERROR, 평가군 A·B·C·A_high·C_high·B_initial·A_plus·C_plus 집계, 재현성 검사). 테스트 13개.
+- 소규모 검증(Unseen 제외 CASE-0001·0006·0007·0009, 기본 그룹 1,577룰): 112초, 자체 룰 결과가 저장된 Run과
+  48/48 같음, 분석 Project DB SHA-256 변화 없음. 결과는 저장소 밖 `workbench-ruleset-compare/smoke-20261208`.
+- 다음: 전체 22 Case 실행 승인 → 결과 검토 → 정책 시뮬레이션(T4), 평가 화면(T3).
+
 ## 2026-11-18 ADR-031 최종 버전 범위 (진행 중)
 
 Status: `in_progress` — 1단계(확정 사항 + 확정 기반 보고서) 완료
