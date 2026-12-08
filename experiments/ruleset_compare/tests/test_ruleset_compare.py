@@ -849,6 +849,10 @@ def test_posthoc_merges_broad_run_without_touching_source_runs(tmp_path: Path) -
     raw = json.loads((merged / "summary-raw.json").read_text(encoding="utf-8"))
     assert "elastic:yara/rules/Windows_Generic.yar" in raw["set_members"]["A_plus"]
     assert "A_plus" in raw["coverage"]
+    md = (merged / "summary-provenance.md").read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(md):
+        if line.startswith("|---"):
+            assert line.count("|") == md[i - 1].count("|")  # header and separator agree
     prov = json.loads((merged / "summary-provenance.json").read_text(encoding="utf-8"))
     assert "Post-hoc" in prov["note"]
     assert (

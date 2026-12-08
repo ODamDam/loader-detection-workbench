@@ -41,6 +41,8 @@ $R = "$env:USERPROFILE\source\repos"
     `--group public_yara_broad`를 함께 준다.
   - `--case CASE-NNNN`(반복), `--rule-limit N`: 소규모 검증용. 이때 `run.json`의 `partial_run`이 참이다.
 - `summarize --manifest ... --run DIR`: 평가를 다시 하지 않고 `summary.*`만 다시 만든다.
+- `posthoc --manifest ... --project ... --run DIR [--run DIR ...] --output NEW`: 사후 출처 분석(아래). 저장된
+  결과를 합칠 뿐 다시 평가하지 않는다. 입력 Run 디렉터리는 읽기만 하고 파일 해시를 `posthoc.json`에 남긴다.
 
 테스트: `.\.venv\Scripts\python.exe -m pytest experiments\ruleset_compare\tests`
 
@@ -72,7 +74,7 @@ Case 단위 상태(평가군별): 룰 하나라도 `MATCH`면 `MATCH`. 아니면
 | `sysmon` | Sysmon XML. `execution_runs.sysmon_artifact_id`로 VM 실행과 연결 | dynamic |
 
 보기: `any`(YARA+Sigma), `yara_all`(모든 sample), `yara_input`(VM 실행 전에 있는 파일만: input·benign_reference
-— 최초 분석 시나리오), `sigma`. `yara_all`과 `sigma`는 저장된 동적 증거를 다시 쓰는 시나리오이다.
+— 최초 분석 시나리오), `yara_collected`(VM 실행 뒤 회수 파일만), `sigma`. `yara_all`과 `sigma`는 저장된 동적 증거를 다시 쓰는 시나리오이다.
 
 ## 데이터 분류
 
@@ -94,6 +96,31 @@ Case 단위 상태(평가군별): 룰 하나라도 `MATCH`면 `MATCH`. 아니면
 추가 기여(`B_vs_A` 등, 정상군 제외): `both`, `public_only`, `own_only_confirmed`(공개 평가군이 `NO_MATCH`),
 `own_only_unconfirmed`(공개 평가군이 평가 불가·부분·오류라 미탐을 확정할 수 없음), `neither_evaluated`,
 `neither_incomplete`. 통합 평가군의 시간은 구성 요소 시간의 합이며 측정값이 아니다.
+
+## 사후 출처 분석 (T3, post-hoc)
+
+full-v1 결과를 읽은 **뒤에** 추가한 분석이다. 모든 출력에 이 사실(`note`)을 적고, 원시 결과·상태값·선정
+기준·manifest·엔진 매칭 의미는 바꾸지 않는다. 원시 집계(`summary-raw.*`)와 출처 집계(`summary-provenance.*`)를
+따로 쓴다. 트리 밖 매칭을 정상으로 선언하거나 정상군 매칭을 제거하지 않는다(오탐 감소 주장 아님).
+
+Sigma 매치 레코드마다 기존 `sysmon.relations`(`build_process_relations` → `sample_related_keys`)로 판정한다.
+표시용 프로세스 상한(`MAX_PROCESSES`)은 분석 중에만 풀어 모든 노드를 쓴다. 공개·자체 룰에 같은 기준을 쓴다.
+
+| 분류 | 의미 |
+|---|---|
+| `SAMPLE_RELATED` | 레코드 프로세스가 샘플 트리(`target-*.exe`, 자식, 드롭 사본)에 있음 |
+| `NON_SAMPLE_TREE` | 샘플 트리는 식별됐고 레코드 프로세스는 그 밖. 하위 분류와 근거를 남김: `workbench_runner`(기존 runner 표시), `windows_image_path`(`C:\Windows\` 아래 이미지), `other_process` |
+| `UNKNOWN` | 샘플 트리 미식별, ProcessGuid 없음, 레코드 미발견, 또는 매치 레코드가 200개 상한에서 잘림(샘플 관련 레코드가 없을 때) |
+| `NOT_APPLICABLE` | 프로세스 주체가 없는 이벤트(4, 6, 16, 255), YARA 파일 매치, 정상군 Case |
+
+Case 단위(Sigma): `SAMPLE_MATCH`(샘플 관련 매치 룰 하나 이상), `UNCERTAIN`(UNKNOWN 매치만 남음),
+`NON_SAMPLE_ONLY`(트리 밖 매치만), 정상군은 `BENIGN_RAW_MATCH`로 원시 매치를 그대로 둔다. 기여 비교에서
+`own_only_confirmed`는 공개 평가군이 자체 룰이 매치한 모든 엔진에서 확인된 미탐(원시 `NO_MATCH` 또는 트리 밖
+매치만)일 때, 공개 쪽이 불확실하면 `own_only_uncertain`이다.
+
+여러 Run을 합칠 때(예: full-v1 + 광범위 YARA) 같은 (룰, Case) 쌍은 먼저 준 Run의 결과를 쓰고, 상태가 다른
+쌍은 `conflicting_pairs`로 남긴다. 출력: `posthoc.json`(메타·입력 해시), `summary-raw.json/.md`,
+`provenance.jsonl`(매치 결과별 레코드 분류, YARA는 증거 origin·stage), `summary-provenance.json/.md`.
 
 ## 알려진 한계
 

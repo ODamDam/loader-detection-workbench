@@ -314,7 +314,7 @@ def render_provenance_md(prov: dict[str, Any], meta: dict[str, Any]) -> str:
             " | 트리 외부만 | 불명"
             " | YARA 입력 | YARA 회수 | 샘플 Sigma∪YARA |"
         )
-        lines.append("|---" * 11 + "|")
+        lines.append("|---" * 10 + "|")
         for g in groups:
             x = per_group[g]
 

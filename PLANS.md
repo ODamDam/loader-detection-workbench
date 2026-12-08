@@ -5,7 +5,7 @@
 
 ## 2026-12-08 T2 공개·자체 탐지 룰 비교 (지도교수 피드백 반영)
 
-Status: `in_progress` — 구현·소규모 검증 완료, 전체 22 Case 비교 실행은 별도 승인 대기
+Status: `completed` — 구현(`24b4dfc`), 전체 22 Case 비교 실행 `full-v1` 완료(2026-12-08)
 
 - 승인 범위(2026-12-08): 공개 룰 다운로드(SigmaHQ, Elastic·signature-base·YARA-Rules YARA), 선정 기준 v1
   확정, 기능 동결 부분 해제는 독립 비교 스크립트·외부 룰 로딩·엔진 재사용·집계·테스트·문서에 한정. 기존 엔진의
@@ -18,7 +18,30 @@ Status: `in_progress` — 구현·소규모 검증 완료, 전체 22 Case 비교
   PARTIAL·UNSUPPORTED·ERROR, 평가군 A·B·C·A_high·C_high·B_initial·A_plus·C_plus 집계, 재현성 검사). 테스트 13개.
 - 소규모 검증(Unseen 제외 CASE-0001·0006·0007·0009, 기본 그룹 1,577룰): 112초, 자체 룰 결과가 저장된 Run과
   48/48 같음, 분석 Project DB SHA-256 변화 없음. 결과는 저장소 밖 `workbench-ruleset-compare/smoke-20261208`.
-- 다음: 전체 22 Case 실행 승인 → 결과 검토 → 정책 시뮬레이션(T4), 평가 화면(T3).
+- 전체 실행 `full-v1`(기본 그룹 1,577개 룰 파일 = 개별 룰 1,578개: Elastic `Windows_Trojan_Amadey.yar`에 rule 2개,
+  22 Case, 441초, 도구 `24b4dfc`): 원시 Case 매칭 A any dev_detailed 6/6, dev_extra 3/3, unseen 5/6, benign 5/7;
+  B any 5/6, 3/3, 3/6, 0/7. 공개 패밀리 YARA 매칭 0. 자체 룰 결과 재현 264/264 같음. 결과 파일 해시는
+  `workbench-ruleset-compare/baseline/full-v1-files.sha256`.
+
+## 2026-12-08 T3 사후 출처 분석·광범위 YARA 비교 (post-hoc)
+
+Status: `completed` — 코드 `9cd784a` 외(아래 커밋), 결과는 저장소 밖 `workbench-ruleset-compare`
+
+- 승인 범위(2026-12-08): full-v1 결과를 본 **뒤** 추가한 사후 분석. full-v1 파일·DB·동결 룰·선정 기준·
+  manifest·엔진 매칭 의미는 바꾸지 않는다. VM·LLM·자체 룰 변경 없음. T4 정책 시뮬레이션은 결과 검토 후 별도 결정.
+- 구현: `rc_provenance.py`(Sigma 매치 레코드를 기존 `sysmon.relations.sample_related_keys`로 SAMPLE_RELATED·
+  NON_SAMPLE_TREE·UNKNOWN·NOT_APPLICABLE 분류, 트리 외부는 runner·Windows 경로·기타 하위 분류와 근거만 기록),
+  `rc_posthoc.py`(원시·출처 집계 분리, 기여 비교), `posthoc` 명령(여러 Run 병합, 같은 (룰, Case)는 먼저 준 Run
+  우선, 입력 Run 파일 해시 기록), `yara_collected` 보기. 테스트 19개(신규 6).
+- 광범위 Elastic Windows YARA(`full-v1-broad`, 749파일·2,099룰, Sigma 재실행 없음): 365초(룰 평가 합 358초),
+  MATCH 0, NO_MATCH 12,733(평가 가능 17 Case = 악성 15 + 비교 파일 있는 정상 2), NOT_EVALUABLE 3,745(sample 없는
+  정상 5 Case), ERROR·PARTIAL 0. A_plus는 광범위 + 공개 Sigma이며 패밀리 파일 3개 중 Elastic 2개만 포함
+  (signature-base `mal_win_amadey_jun25.yar`는 광범위 기준 밖). 중복 44쌍(2파일×22 Case)은 full-v1 결과 사용, 충돌 0.
+- 출처 결과(`posthoc-v1-broad`): 공개 Sigma 원시 매칭 악성 14/15 Case 중 샘플 관련 1(CASE-0003), 나머지 13은
+  트리 외부 매칭만(runner PowerShell 22·svchost 28·OneDrive 6 레코드), 불명 0. 자체 Sigma 매칭 8 Case 모두 샘플
+  관련. 샘플 Sigma∪YARA 기준 자체 룰만 식별 10 Case(공개 쪽 확인된 미탐), 둘 다 미식별 4(0005·0018·0019·0021).
+  Unseen: 대상 6, Sigma 평가 가능 5(0018 불가), 공개 Sigma 샘플 관련 0/5. 정상군 원시 매칭(A 5/7)은 제거하지 않음.
+- 남은 일: 결과 검토 후 T4 정책 시뮬레이션 범위 결정.
 
 ## 2026-11-18 ADR-031 최종 버전 범위 (진행 중)
 
