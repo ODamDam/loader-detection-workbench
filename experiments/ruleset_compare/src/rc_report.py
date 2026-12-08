@@ -16,6 +16,7 @@ VIEW_TITLES = {
     "any": "YARA+Sigma",
     "yara_all": "YARA(원본+회수 파일)",
     "yara_input": "YARA(최초 입력 파일만)",
+    "yara_collected": "YARA(VM 회수 파일만)",
     "sigma": "Sigma",
 }
 

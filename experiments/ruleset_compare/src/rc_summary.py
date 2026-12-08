@@ -24,10 +24,13 @@ SET_DEFINITIONS: dict[str, str] = {
     "A_plus": "public_yara_broad + public_sigma (medium|high|critical)",
     "C_plus": "A_plus + B",
 }
-VIEWS = ("any", "yara_all", "yara_input", "sigma")
+VIEWS = ("any", "yara_all", "yara_input", "yara_collected", "sigma")
 # Files available before any VM run: the sample under analysis, or the files of a
 # benign reference Case.
 INPUT_ORIGINS = frozenset({"input", "benign_reference"})
+# Files collected from the guest after a VM run (dynamic stage).
+COLLECTED_ORIGINS = frozenset({"vm_collected"})
+STAGE_VIEWS = {"yara_input": INPUT_ORIGINS, "yara_collected": COLLECTED_ORIGINS}
 GROUP_ORDER = ("dev_detailed", "dev_extra", "unseen", "benign", "unclassified")
 
 
@@ -59,9 +62,10 @@ def set_members(rules: Iterable[Rule]) -> dict[str, set[str]]:
     return sets
 
 
-def _view_status(result: Result, view: str, input_ids: set[str]) -> str:
+def _view_status(result: Result, view: str, stage_ids: dict[str, set[str]]) -> str:
     """A rule result seen through one evidence view."""
-    if view == "yara_input":
+    if view in STAGE_VIEWS:
+        input_ids = stage_ids[view]
         if result["engine"] != "yara":
             return "skip"
         if result["status"] in (UNSUPPORTED,) or (
@@ -117,9 +121,10 @@ def summarize(
     by_case: dict[str, list[Result]] = {}
     for result in results:
         by_case.setdefault(result["case_id"], []).append(result)
-    input_ids = {
+    stage_ids = {
         c["case_id"]: {
-            e["artifact_id"] for e in c["evidence"] if e["origin"] in INPUT_ORIGINS
+            view: {e["artifact_id"] for e in c["evidence"] if e["origin"] in origins}
+            for view, origins in STAGE_VIEWS.items()
         }
         for c in cases
     }
@@ -134,7 +139,7 @@ def summarize(
             for case in cases:
                 cid = case["case_id"]
                 seen = [
-                    _view_status(r, view, input_ids[cid])
+                    _view_status(r, view, stage_ids[cid])
                     for r in by_case.get(cid, [])
                     if r["rule_key"] in members
                 ]

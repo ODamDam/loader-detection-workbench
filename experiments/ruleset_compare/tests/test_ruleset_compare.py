@@ -543,3 +543,333 @@ def test_end_to_end_run_is_read_only_and_reproduces_stored_runs(tmp_path: Path) 
                 str(tmp_path / "out2"),
             ]
         )
+
+
+# -- post-hoc provenance (T3) ------------------------------------------------------
+
+RUNNER = "invoke-workbenchguestrun.ps1"
+TARGET = "C:\\WorkbenchRun\\VMR-0001\\target-0123456789ab.exe"
+
+
+def _tree_records() -> list[SysmonRecord]:
+    runner = "{00000000-0000-4000-8000-000000000001}"
+    sample = "{00000000-0000-4000-8000-000000000002}"
+    child = "{00000000-0000-4000-8000-000000000003}"
+    other = "{00000000-0000-4000-8000-000000000004}"
+    return [
+        _record(
+            1, 1, ProcessGuid=runner, Image=PS, CommandLine=f"powershell -File {RUNNER}"
+        ),
+        _record(
+            1,
+            2,
+            ProcessGuid=sample,
+            Image=TARGET,
+            CommandLine="t",
+            ParentProcessGuid=runner,
+        ),
+        _record(
+            1,
+            3,
+            ProcessGuid=child,
+            Image=PS,
+            CommandLine="powershell -enc AA",
+            ParentProcessGuid=sample,
+        ),
+        _record(
+            13,
+            4,
+            ProcessGuid=other,
+            Image="C:\\Windows\\System32\\svchost.exe",
+            TargetObject="HKLM\\x",
+        ),
+        _record(11, 5, ProcessGuid=runner, Image=PS, TargetFilename=TARGET),
+        _record(6, 6, ImageLoaded="C:\\x.sys"),
+        _record(13, 7, Image="C:\\x.exe"),
+    ]
+
+
+def _tree(records: list[SysmonRecord]) -> Any:
+    from rc_provenance import CaseTree, add_records
+
+    tree = CaseTree({}, {}, {}, {})
+    add_records(tree, "ART-1", records)
+    return tree
+
+
+def test_provenance_classes_follow_the_sample_tree() -> None:
+    from rc_provenance import classify_record
+
+    case = _case()
+    tree = _tree(_tree_records())
+
+    def cls(record_id: str) -> dict[str, Any]:
+        return classify_record(case, tree, "ART-1", record_id)
+
+    assert cls("3")["class"] == "SAMPLE_RELATED"  # child of the started target
+    assert cls("2")["class"] == "SAMPLE_RELATED"
+    runner = cls("5")
+    assert (runner["class"], runner["subcategory"]) == (
+        "NON_SAMPLE_TREE",
+        "workbench_runner",
+    )
+    system = cls("4")
+    assert (system["class"], system["subcategory"]) == (
+        "NON_SAMPLE_TREE",
+        "windows_image_path",
+    )
+    assert cls("6")["class"] == "NOT_APPLICABLE"  # driver load: no process subject
+    assert cls("7")["class"] == "UNKNOWN"  # no ProcessGuid
+    assert cls("99")["class"] == "UNKNOWN"  # record not in evidence
+
+
+def test_provenance_unknown_without_sample_tree_and_na_for_benign() -> None:
+    from rc_provenance import classify_record
+
+    no_target = [r for r in _tree_records() if r.record_id != "2"]
+    unknown = classify_record(_case(), _tree(no_target), "ART-1", "3")
+    assert (unknown["class"], unknown["basis"]) == (
+        "UNKNOWN",
+        "sample process not identified",
+    )
+    benign = CaseInfo("CASE-0009", "y", "benign", "n", "benign", None, None)
+    assert classify_record(benign, _tree(_tree_records()), "ART-1", "4")["class"] == (
+        "NOT_APPLICABLE"
+    )
+
+
+def test_result_class_and_truncation() -> None:
+    from rc_provenance import result_class
+
+    sample = {"class": "SAMPLE_RELATED"}
+    outside = {"class": "NON_SAMPLE_TREE"}
+    unknown = {"class": "UNKNOWN"}
+    assert result_class([outside, sample], truncated=True) == "SAMPLE_RELATED"
+    assert result_class([outside], truncated=False) == "NON_SAMPLE_TREE"
+    assert result_class([outside], truncated=True) == "UNKNOWN"
+    assert result_class([outside, unknown], truncated=False) == "UNKNOWN"
+
+
+def _prov_fixture() -> tuple[
+    dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]
+]:
+    manifest = {
+        "rules": [
+            _rule("pub-s", "public", "sigma", "public_sigma", sigma_tier="medium"),
+            _rule("own-s", "own", "sigma", "own_sigma", post_hoc=False),
+            _rule("own-y", "own", "yara", "own_yara", post_hoc=False),
+        ]
+    }
+    cases: list[dict[str, Any]] = [
+        {
+            "case_id": "CASE-0001",
+            "group": "unseen",
+            "evidence": [{"artifact_id": "ART-9", "origin": "input"}],
+        },
+        {"case_id": "CASE-0002", "group": "benign", "evidence": []},
+    ]
+    results = [
+        _res(
+            "pub-s",
+            "sigma",
+            "CASE-0001",
+            MATCH,
+            matched_total=1,
+            matched_records=[{"artifact": "ART-1", "record_id": "5", "event_id": 11}],
+        ),
+        _res(
+            "own-s",
+            "sigma",
+            "CASE-0001",
+            MATCH,
+            matched_total=1,
+            matched_records=[{"artifact": "ART-1", "record_id": "3", "event_id": 1}],
+        ),
+        _res("own-y", "yara", "CASE-0001", NO_MATCH, scanned=["ART-9"]),
+        _res(
+            "pub-s",
+            "sigma",
+            "CASE-0002",
+            MATCH,
+            matched_total=1,
+            matched_records=[{"artifact": "ART-1", "record_id": "4", "event_id": 13}],
+        ),
+        _res("own-s", "sigma", "CASE-0002", NO_MATCH),
+    ]
+    return manifest, cases, results
+
+
+def test_posthoc_summary_keeps_raw_and_benign_matches() -> None:
+    import copy
+
+    from rc_posthoc import summarize_provenance
+    from rc_provenance import classify_record, result_class
+
+    manifest, cases, results = _prov_fixture()
+    before = copy.deepcopy(results)
+    raw = summarize(manifest, cases, results, ["public_sigma", "own_sigma", "own_yara"])
+    raw_copy = copy.deepcopy(raw)
+    tree = _tree(_tree_records())
+    infos = {
+        "CASE-0001": _case(),
+        "CASE-0002": CaseInfo("CASE-0002", "y", "benign", "n", "benign", None, None),
+    }
+    rows = []
+    rules = {r["rule_key"]: r for r in manifest["rules"]}
+    for r in results:
+        if r["status"] != MATCH:
+            continue
+        records = [
+            classify_record(infos[r["case_id"]], tree, m["artifact"], m["record_id"])
+            for m in r["matched_records"]
+        ]
+        cls = (
+            "NOT_APPLICABLE"
+            if r["case_id"] == "CASE-0002"
+            else result_class(records, False)
+        )
+        rows.append(
+            {
+                "rule_key": r["rule_key"],
+                "origin": rules[r["rule_key"]]["origin"],
+                "engine": "sigma",
+                "case_id": r["case_id"],
+                "records": records,
+                "class": cls,
+            }
+        )
+    prov = summarize_provenance(raw, cases, rows)
+    # raw inputs and raw summary are untouched
+    assert results == before and raw == raw_copy
+    assert raw["case_status"]["A"]["sigma"]["CASE-0001"] == MATCH
+    # same criterion for public and own: public matched the runner, own the sample
+    assert prov["case_status_sigma_sample"]["A"]["CASE-0001"] == "NON_SAMPLE_ONLY"
+    assert prov["case_status_sigma_sample"]["B"]["CASE-0001"] == "SAMPLE_MATCH"
+    assert prov["contribution"]["B_vs_A"]["own_only_confirmed"] == ["CASE-0001"]
+    # benign raw match is kept, never filtered into a "reduction"
+    benign = prov["coverage"]["A"]["benign"]
+    assert benign["benign_raw_matched"] == ["CASE-0002"]
+    assert prov["case_status_sigma_sample"]["A"]["CASE-0002"] == "BENIGN_RAW_MATCH"
+    assert prov["confounders"][0]["record_subcategories"] == {"workbench_runner": 1}
+
+
+def test_posthoc_unknown_public_makes_own_only_uncertain() -> None:
+    from rc_posthoc import summarize_provenance
+
+    manifest, cases, results = _prov_fixture()
+    raw = summarize(manifest, cases, results, ["public_sigma", "own_sigma", "own_yara"])
+    rows = [
+        {
+            "rule_key": "pub-s",
+            "origin": "public",
+            "engine": "sigma",
+            "case_id": "CASE-0001",
+            "records": [{"class": "UNKNOWN", "artifact": "ART-1", "record_id": "7"}],
+            "class": "UNKNOWN",
+        },
+        {
+            "rule_key": "own-s",
+            "origin": "own",
+            "engine": "sigma",
+            "case_id": "CASE-0001",
+            "records": [
+                {"class": "SAMPLE_RELATED", "artifact": "ART-1", "record_id": "3"}
+            ],
+            "class": "SAMPLE_RELATED",
+        },
+    ]
+    prov = summarize_provenance(raw, cases, rows)
+    assert prov["contribution"]["B_vs_A"]["own_only_uncertain"] == ["CASE-0001"]
+
+
+def test_posthoc_merges_broad_run_without_touching_source_runs(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    rules_root = _rules_root(tmp_path)
+    frozen = tmp_path / "frozen" / "manifest.json"
+    common = ["--rules-root", str(rules_root), "--project", str(project)]
+    main(["freeze", *common, "--output", str(frozen)])
+    base, broad = tmp_path / "base", tmp_path / "broad"
+    main(["run", "--manifest", str(frozen), *common, "--output", str(base)])
+    main(
+        [
+            "run",
+            "--manifest",
+            str(frozen),
+            *common,
+            "--output",
+            str(broad),
+            "--group",
+            "public_yara_broad",
+        ]
+    )
+    hashes = {p.name: _sha(p) for p in base.iterdir()}
+    db = _sha(project / "project.db")
+
+    only_base = tmp_path / "post-base"
+    main(
+        [
+            "posthoc",
+            "--manifest",
+            str(frozen),
+            "--project",
+            str(project),
+            "--run",
+            str(base),
+            "--output",
+            str(only_base),
+        ]
+    )
+    raw = json.loads((only_base / "summary-raw.json").read_text(encoding="utf-8"))
+    assert "A_plus" not in raw["coverage"]  # broad set not run -> not aggregated
+    original = json.loads((base / "summary.json").read_text(encoding="utf-8"))
+    for name in ("A", "B", "C"):
+        for view in ("any", "yara_all", "yara_input", "sigma"):
+            assert raw["case_status"][name][view] == original["case_status"][name][view]
+
+    merged = tmp_path / "post-merged"
+    main(
+        [
+            "posthoc",
+            "--manifest",
+            str(frozen),
+            "--project",
+            str(project),
+            "--run",
+            str(base),
+            "--run",
+            str(broad),
+            "--output",
+            str(merged),
+        ]
+    )
+    meta = json.loads((merged / "posthoc.json").read_text(encoding="utf-8"))
+    assert meta["conflicting_pairs"] == []
+    assert meta["duplicate_pairs"] == 4  # family Elastic file evaluated in both runs
+    assert "Post-hoc" in meta["note"]
+    raw = json.loads((merged / "summary-raw.json").read_text(encoding="utf-8"))
+    assert "elastic:yara/rules/Windows_Generic.yar" in raw["set_members"]["A_plus"]
+    assert "A_plus" in raw["coverage"]
+    prov = json.loads((merged / "summary-provenance.json").read_text(encoding="utf-8"))
+    assert "Post-hoc" in prov["note"]
+    assert (
+        (merged / "summary-provenance.md")
+        .read_text(encoding="utf-8")
+        .startswith("# 사후 출처 분석")
+    )
+    # source runs and the project database are unchanged
+    assert {p.name: _sha(p) for p in base.iterdir()} == hashes
+    assert _sha(project / "project.db") == db
+    with pytest.raises(SystemExit, match="outside"):
+        main(
+            [
+                "posthoc",
+                "--manifest",
+                str(frozen),
+                "--project",
+                str(project),
+                "--run",
+                str(base),
+                "--output",
+                str(base / "x"),
+            ]
+        )

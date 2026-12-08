@@ -31,7 +31,9 @@ from rc_engine import (
     load_case,
 )
 from rc_manifest import build_manifest, load_frozen, sha256_file, write_frozen
+from rc_posthoc import render_provenance_md, summarize_provenance
 from rc_project import ProjectReader
+from rc_provenance import POSTHOC_NOTE, provenance_rows
 from rc_report import render_markdown
 from rc_summary import check_reproduction, summarize
 
@@ -284,6 +286,176 @@ def cmd_summarize(args: argparse.Namespace) -> int:
     return 0
 
 
+RUN_FILES = ("run.json", "cases.json", "rules.json", "results.jsonl")
+
+
+def _load_run(run_dir: Path) -> dict[str, Any]:
+    hashes = {p.name: sha256_file(p) for p in sorted(run_dir.iterdir()) if p.is_file()}
+    run_info = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    with (run_dir / "results.jsonl").open(encoding="utf-8") as stream:
+        results = [json.loads(line) for line in stream if line.strip()]
+    return {
+        "dir": run_dir,
+        "hashes": hashes,
+        "run": run_info,
+        "cases": json.loads((run_dir / "cases.json").read_text(encoding="utf-8")),
+        "rules": json.loads((run_dir / "rules.json").read_text(encoding="utf-8")),
+        "results": results,
+    }
+
+
+def merge_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Union of rule results from several runs over the same Cases.
+
+    A (rule, Case) pair present in more than one run keeps the first run's row;
+    pairs whose status or matched evidence differ are reported as conflicts.
+    """
+    case_ids = [c["case_id"] for c in runs[0]["cases"]]
+    for run in runs[1:]:
+        if [c["case_id"] for c in run["cases"]] != case_ids:
+            raise SystemExit(f"{run['dir'].name} covers different Cases")
+        if run["run"]["manifest_sha256"] != runs[0]["run"]["manifest_sha256"]:
+            raise SystemExit(f"{run['dir'].name} used a different manifest")
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    duplicates = 0
+    conflicts: list[dict[str, Any]] = []
+    for run in runs:
+        for row in run["results"]:
+            key = (row["rule_key"], row["case_id"])
+            if key in merged:
+                duplicates += 1
+                first = merged[key]
+                same = (
+                    first["status"],
+                    first.get("matched"),
+                    first.get("matched_records"),
+                ) == (
+                    row["status"],
+                    row.get("matched"),
+                    row.get("matched_records"),
+                )
+                if not same:
+                    conflicts.append(
+                        {"rule_key": key[0], "case_id": key[1], "run": run["dir"].name}
+                    )
+                continue
+            merged[key] = row
+    rules: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        for rule in run["rules"]:
+            rules.setdefault(rule["rule_key"], rule)
+    groups = sorted({g for run in runs for g in run["run"]["groups"]})
+    return {
+        "results": list(merged.values()),
+        "rules": rules,
+        "groups": groups,
+        "duplicates": duplicates,
+        "conflicts": conflicts,
+    }
+
+
+def cmd_posthoc(args: argparse.Namespace) -> int:
+    if args.output.exists():
+        raise SystemExit(f"output {args.output} already exists")
+    repo_root = Path(__file__).resolve().parents[3]
+    for forbidden in (args.project, repo_root, *args.run):
+        if _inside(args.output, forbidden):
+            raise SystemExit(f"output must be outside {forbidden}")
+    manifest = load_frozen(args.manifest)
+    manifest_sha = (
+        args.manifest.with_suffix(".sha256").read_text(encoding="ascii").split()[0]
+    )
+    runs = [_load_run(run_dir) for run_dir in args.run]
+    for run in runs:
+        if run["run"]["manifest_sha256"] != manifest_sha:
+            raise SystemExit(f"{run['dir'].name} was not run with this manifest")
+    merged = merge_runs(runs)
+    cases = runs[0]["cases"]
+    raw = summarize(manifest, cases, merged["results"], merged["groups"])
+    raw["timing"]["wall_ms_by_run"] = {
+        run["dir"].name: run["run"]["wall_ms"] for run in runs
+    }
+    raw["timing"]["compile_ms_by_set"] = {
+        name: round(
+            sum(
+                merged["rules"][k]["compile_ms"]
+                for k in members
+                if k in merged["rules"]
+            ),
+            3,
+        )
+        for name, members in raw["set_members"].items()
+    }
+
+    reader = ProjectReader(args.project)
+    live = {c.case_id: c for c in reader.cases()}
+    for case in cases:
+        stored = [e["artifact_id"] for e in case["evidence"]]
+        if [e.artifact_id for e in live[case["case_id"]].evidence] != stored:
+            raise SystemExit(f"{case['case_id']} evidence changed since the run")
+    rows = provenance_rows(
+        reader, [live[c["case_id"]] for c in cases], merged["results"], merged["rules"]
+    )
+    prov = summarize_provenance(raw, cases, rows)
+    meta = {
+        "format": "workbench-ruleset-posthoc",
+        "note": POSTHOC_NOTE,
+        "generated_at": _now(),
+        "tool_git_head": _git_head(),
+        "manifest_sha256": manifest_sha,
+        "project_db_sha256": sha256_file(args.project / "project.db"),
+        "source_runs": [
+            {
+                "name": run["dir"].name,
+                "git_head": run["run"]["tool_git_head"],
+                "groups": run["run"]["groups"],
+                "wall_ms": run["run"]["wall_ms"],
+                "file_sha256": run["hashes"],
+            }
+            for run in runs
+        ],
+        "groups": merged["groups"],
+        "duplicate_pairs": merged["duplicates"],
+        "conflicting_pairs": merged["conflicts"],
+        "dedup_rule": (
+            "first run wins for a (rule, Case) pair; differing duplicates are conflicts"
+        ),
+    }
+    args.output.mkdir(parents=True)
+
+    def write(name: str, data: str) -> None:
+        (args.output / name).write_text(data, encoding="utf-8")
+
+    write("posthoc.json", json.dumps(meta, ensure_ascii=False, indent=1))
+    write("summary-raw.json", json.dumps(raw, ensure_ascii=False, indent=1))
+    run_info = {
+        "kind": (
+            "raw comparison merged from the source runs (re-aggregated, not re-run)"
+        ),
+        "started_at": min(run["run"]["started_at"] for run in runs),
+        "finished_at": max(run["run"]["finished_at"] for run in runs),
+        "wall_ms": sum(run["run"]["wall_ms"] for run in runs),
+        "partial_run": any(run["run"]["partial_run"] for run in runs),
+        "groups": merged["groups"],
+        "rule_limit": 0,
+        "manifest_sha256": manifest_sha,
+        "project_db_sha256": meta["project_db_sha256"],
+        "engines": runs[0]["run"]["engines"],
+    }
+    raw["timing"]["wall_ms"] = run_info["wall_ms"]
+    raw["timing"]["evidence_load_ms_total"] = round(
+        sum(sum(run["run"]["evidence_load_ms"].values()) for run in runs), 1
+    )
+    write("summary-raw.md", render_markdown(raw, run_info, cases))
+    with (args.output / "provenance.jsonl").open("w", encoding="utf-8") as out:
+        for row in rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    write("summary-provenance.json", json.dumps(prov, ensure_ascii=False, indent=1))
+    write("summary-provenance.md", render_provenance_md(prov, meta))
+    print(f"posthoc -> {args.output}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -307,6 +479,12 @@ def main(argv: list[str] | None = None) -> int:
     summ.add_argument("--manifest", type=Path, required=True)
     summ.add_argument("--run", type=Path, required=True)
     summ.set_defaults(func=cmd_summarize)
+    post = sub.add_parser("posthoc")
+    post.add_argument("--manifest", type=Path, required=True)
+    post.add_argument("--project", type=Path, required=True)
+    post.add_argument("--run", type=Path, action="append", required=True)
+    post.add_argument("--output", type=Path, required=True)
+    post.set_defaults(func=cmd_posthoc)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result
