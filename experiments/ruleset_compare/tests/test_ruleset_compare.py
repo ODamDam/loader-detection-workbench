@@ -1380,13 +1380,18 @@ def test_real_snapshot_matches_t3_t4_outputs() -> None:
         for name, groups in prov["coverage"].items():
             for group, entry in groups.items():
                 assert data["comparison"]["provenance"][name][group] == entry
-    full = load("full-v1/summary.json")
-    for name, views in full["coverage"].items():
-        for view, groups in views.items():
-            for group, entry in groups.items():
-                snap_entry = dict(data["comparison"]["raw"][name][view][group])
-                snap_entry.pop("not_evaluable_cases")
-                assert snap_entry == entry
+    # raw views come from the merged post-hoc raw summary; full-v1 shares three
+    sources = [
+        (load("posthoc-v1-broad/summary-raw.json"), None),
+        (load("full-v1/summary.json"), ("any", "yara_input", "sigma")),
+    ]
+    for summary, shared in sources:
+        for name, views in summary["coverage"].items():
+            for view in shared or data["comparison"]["raw"][name]:
+                for group, entry in views[view].items():
+                    snap_entry = dict(data["comparison"]["raw"][name][view][group])
+                    snap_entry.pop("not_evaluable_cases")
+                    assert snap_entry == entry, (name, view, group)
     assert data["reproduction"]["counts"] == load("full-v1/reproduction.json")["counts"]
 
     # Figures reported for T3/T4, as the page shows them.
