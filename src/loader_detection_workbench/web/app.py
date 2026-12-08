@@ -91,6 +91,7 @@ def create_app(
     port: int = 8080,
     secret_key: bytes | None = None,
     test_config: dict[str, Any] | None = None,
+    research_snapshot: Path | None = None,
 ) -> Flask:
     """Create a UI bound to one already-selected Project workspace."""
     workspace = ProjectService().open(project_root)
@@ -108,6 +109,9 @@ def create_app(
         WORKBENCH_ORIGIN=f"http://127.0.0.1:{port}",
         WORKBENCH_PROJECT_ROOT=workspace.root,
         WORKBENCH_SCHEMA_VERSION=workspace.sqlite_schema_version,
+        WORKBENCH_PROJECT_ID=workspace.manifest.project_id.ulid,
+        # Chosen by the local operator at start-up; never by a request.
+        WORKBENCH_RESEARCH_SNAPSHOT=research_snapshot,
         UPLOAD_TEMP_ROOT=None,
     )
     if test_config is not None:

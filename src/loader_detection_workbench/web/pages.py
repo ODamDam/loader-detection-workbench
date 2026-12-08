@@ -26,6 +26,13 @@ from loader_detection_workbench.execution.service import ExecutionService
 from loader_detection_workbench.findings.service import FindingService
 from loader_detection_workbench.web import overview
 from loader_detection_workbench.web.detail import ID_PATTERN, detail_context
+from loader_detection_workbench.web.research import (
+    SnapshotState,
+    frac,
+    load_research_snapshot,
+    research_view,
+    short_ids,
+)
 from loader_detection_workbench.web.routes import web
 
 _SAMPLE_FILTERS = {
@@ -107,6 +114,22 @@ def validation() -> str:
     return render_template(
         "validation.html",
         **overview.validation_view(_root(), request.args.get("benchmark")),
+    )
+
+
+@web.get("/research-evaluation")
+def research_evaluation() -> str:
+    snapshot = load_research_snapshot(
+        current_app.config.get("WORKBENCH_RESEARCH_SNAPSHOT"),
+        current_app.config["WORKBENCH_PROJECT_ID"],
+    )
+    loaded = snapshot.state is SnapshotState.LOADED and snapshot.data is not None
+    return render_template(
+        "research_evaluation.html",
+        snapshot=snapshot,
+        view=research_view(snapshot.data) if loaded and snapshot.data else None,
+        frac=frac,
+        cids=short_ids,
     )
 
 

@@ -367,6 +367,13 @@ def build_parser() -> argparse.ArgumentParser:
     ui_serve = ui_commands.add_parser("serve")
     ui_serve.add_argument("root", type=Path, nargs="?", default=Path("."))
     ui_serve.add_argument("--port", type=_port, default=8080)
+    ui_serve.add_argument(
+        "--research-snapshot",
+        type=Path,
+        default=None,
+        metavar="SNAPSHOT_JSON",
+        help="read-only research evaluation snapshot shown at /research-evaluation",
+    )
     _add_detection_parsers(groups)
     _add_ai_parsers(groups)
     _add_finding_parsers(groups)
@@ -1565,7 +1572,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             from loader_detection_workbench.web.server import serve
 
-            serve(arguments.root, port=arguments.port)
+            serve(
+                arguments.root,
+                port=arguments.port,
+                research_snapshot=arguments.research_snapshot,
+            )
             return 0
         except DomainError as exc:
             print(f"error: {exc.code.value}: {exc}", file=sys.stderr)

@@ -17,6 +17,7 @@
       'web.report_preview': 'samples',
       'web.rules': 'rules', 'web.detection_overview': 'rules', 'web.rule_detail': 'rules',
       'web.validation': 'valid', 'web.validation_run': 'valid',
+      'web.research_evaluation': 'research',
       'web.outputs': 'out', 'web.environment': 'env'} %}
     {% set nav = nav_map.get(endpoint, '') %}
     <header class="site-header">
@@ -34,6 +35,7 @@
         <p class="grp">탐지와 검증</p>
         <a href="{{ url_for('web.rules') }}"{% if nav == 'rules' %} class="on" aria-current="page"{% endif %}>탐지 룰</a>
         <a href="{{ url_for('web.validation') }}"{% if nav == 'valid' %} class="on" aria-current="page"{% endif %}>검증</a>
+        <a href="{{ url_for('web.research_evaluation') }}"{% if nav == 'research' %} class="on" aria-current="page"{% endif %}>연구 평가</a>
         <p class="grp">결과</p>
         <a href="{{ url_for('web.outputs') }}"{% if nav == 'out' %} class="on" aria-current="page"{% endif %}>산출물</a>
         <p class="grp">설정</p>

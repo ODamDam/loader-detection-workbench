@@ -3,6 +3,134 @@
 > 11월 기준선: Notion「11월 최종 구현 계획 v1 — 2026-11-11~11-22」, ADR-022.
 > 기능 동결 2026-11-22, 11/23–29는 Unseen 평가·버그 수정·문서화만 수행한다.
 
+## 2026-12-09 T6 최종 통합·기능 동결
+
+Status: `completed` — 최종 기능 동결. **이후 신규 기능(탐지 룰, 엔진, 정책 알고리즘, UI) 개발은 하지 않는다.** 남은 일은
+최종보고서·제출 산출물 작성과 문서 오류 수정뿐이다.
+
+| 단계 | 상태 | 기록 |
+|---|---|---|
+| T1 감사 | completed | 기존 평가 데이터·룰·런 점검 |
+| T2 공개·자체 룰 비교 | completed | `24b4dfc`, 결과 `full-v1` |
+| T3 사후 출처 분석·광범위 YARA | completed | `9cd784a`·`62343f4`, `posthoc-v1-base`·`posthoc-v1-broad`·`full-v1-broad` |
+| T4 단계적 분석 정책 시뮬레이션 | completed | `d4665e2`·`4289c2c`, `policy-simulation-v1` |
+| T5 연구 평가 UI | completed | `c4eb684`·`b80c128`·`a70da02`, `research-snapshot-v1.json`(도구 커밋 `c4eb684`) |
+| T6 최종 통합·동결 | completed | 아래 |
+
+- 통합 범위: PR #17(HTML 보고서 미리보기 same-origin framing 수정)을 main에 merge commit `590b08c`로 병합한 뒤,
+  origin/main을 `feat/ruleset-comparison`에 merge(`e17ad30`, 충돌 없음)하고 PR #18을 merge commit으로 main에 병합.
+  squash·rebase·force push·이력 재작성 없음. 실험 도구 커밋은 그대로 남는다.
+- 통합 중 수정: PR #17의 `tests/integration/test_web_workspace.py`가 `ruff format` 기준에 맞지 않아 포맷만 적용.
+- 검증(통합 코드): 전체 회귀 788 passed·1 skipped(수집 789; skip은 `RC_REAL_OUTPUTS` 전용 실제 대조 테스트로 별도 실행 통과; 포맷 적용 뒤 workspace·연구 평가·UI 테스트 37개 재실행 통과), 실험 테스트 28 passed(`RC_REAL_OUTPUTS` 지정, 실제 Snapshot 대조 포함),
+  연구 평가 UI 19·workspace/보고서 미리보기·기존 UI 테스트 포함, 저장소 전체 `ruff check`·`ruff format --check` 통과,
+  mypy(`src`, 실험 코드·테스트, 신규 UI 테스트) 통과. GitHub CI는 설정되어 있지 않다(로컬 검증만).
+- 알려진 제한: `mypy src tests`(strict)의 25건은 기준 커밋 `a88278a`에서도 같은 파일·같은 오류(25건: dict-item 9,
+  attr-defined 4, arg-type 3, index 2, no-untyped-def 2, unused-ignore 2, assignment·misc·no-untyped-call 각 1)로
+  발생하는 기존 오류이며 고치지 않는다.
+- 화면 확인(통합 코드, 실제 Project): 대시보드, 검증(BMK-0004 동결, 결과 표 유지), 연구 평가(T3/T4 수치 일치), CASE-0001
+  보고서 미리보기(sandbox iframe에 HTML 보고서 표시; HTML 보고서 응답만 `frame-ancestors 'self'`/`SAMEORIGIN`,
+  Markdown·일반 페이지 `DENY`), 보고서 별도 열기. Snapshot 미설정 시 `not_configured`와 기존 화면 정상.
+- 데이터 무결성: 분석 DB SHA-256·테이블별 스냅숏(기존 Benchmark·Validation Run·동결 자체 룰 포함), 동결 ruleset
+  manifest, `full-v1`·`full-v1-broad`·`posthoc-v1-base`·`posthoc-v1-broad`·`policy-simulation-v1`, 기존 Research
+  Snapshot 모두 변화 없음. 기존 Snapshot은 통합 코드에서 그대로 읽히므로 재생성하지 않았다.
+- 최종 시연:
+  `uv run workbench ui serve ..\workbench-eval --port 8080 --research-snapshot ..\workbench-ruleset-compare\research-snapshot-v1.json`
+  → `http://127.0.0.1:8080/`(대시보드) → 검증 → 연구 평가 → `CASE-0001` 작업 공간 → 보고서. 자세한 경로는
+  `docs/ui-demo-runbook.md`.
+- 알려진 한계: 공개·자체 룰 비교, 출처 분석, 정책 시뮬레이션은 모두 사후 분석이다. 출처 판정은 프로세스 트리
+  휴리스틱이고, 데이터가 작으며(Unseen 6, 정상 7) 개발 Case는 독립 평가가 아니다. 절감 수치는 검증되지 않은 가상
+  상한이고 LLM 비용 기록은 없다. Sigma 필드 매핑 pipeline이 없다.
+- 동결 기준: PR #18 병합 커밋에 annotated tag `challenge-semester-final-20261209`(기존 태그 없음). 바이너리·분석 DB·
+  샘플·외부 룰 원문을 담은 GitHub Release는 만들지 않는다.
+
+## 2026-12-08 T2 공개·자체 탐지 룰 비교 (지도교수 피드백 반영)
+
+Status: `completed` — 구현(`24b4dfc`), 전체 22 Case 비교 실행 `full-v1` 완료(2026-12-08)
+
+- 승인 범위(2026-12-08): 공개 룰 다운로드(SigmaHQ, Elastic·signature-base·YARA-Rules YARA), 선정 기준 v1
+  확정, 기능 동결 부분 해제는 독립 비교 스크립트·외부 룰 로딩·엔진 재사용·집계·테스트·문서에 한정. 기존 엔진의
+  매칭 의미, 동결 룰, DB 스키마·데이터, Benchmark·Run, 확정 소견, 보고서는 바꾸지 않는다. VM·샘플 실행·LLM 호출
+  없음.
+- 공개 룰은 저장소 밖 `workbench-public-rules`(원문 미커밋). 선정 기준 `SELECTION-CRITERIA.md`, 동결 manifest
+  `frozen/ruleset-manifest-v1.json`(SHA-256 `23b12ade…0c5e`, 2026-12-08T11:43:11Z, 비교 실행 전). Sigma
+  1,562(high·critical 859), 패밀리 YARA 3파일·4룰, Elastic Windows YARA 749파일·2,099룰, 자체 YARA 6·Sigma 6.
+- 구현: `experiments/ruleset_compare/`(읽기 전용 Project 조회, 비교 상태 MATCH·NO_MATCH·NOT_EVALUABLE·
+  PARTIAL·UNSUPPORTED·ERROR, 평가군 A·B·C·A_high·C_high·B_initial·A_plus·C_plus 집계, 재현성 검사). 테스트 13개.
+- 소규모 검증(Unseen 제외 CASE-0001·0006·0007·0009, 기본 그룹 1,577룰): 112초, 자체 룰 결과가 저장된 Run과
+  48/48 같음, 분석 Project DB SHA-256 변화 없음. 결과는 저장소 밖 `workbench-ruleset-compare/smoke-20261208`.
+- 전체 실행 `full-v1`(기본 그룹 1,577개 룰 파일 = 개별 룰 1,578개: Elastic `Windows_Trojan_Amadey.yar`에 rule 2개,
+  22 Case, 441초, 도구 `24b4dfc`): 원시 Case 매칭 A any dev_detailed 6/6, dev_extra 3/3, unseen 5/6, benign 5/7;
+  B any 5/6, 3/3, 3/6, 0/7. 공개 패밀리 YARA 매칭 0. 자체 룰 결과 재현 264/264 같음. 결과 파일 해시는
+  `workbench-ruleset-compare/baseline/full-v1-files.sha256`.
+
+## 2026-12-08 T3 사후 출처 분석·광범위 YARA 비교 (post-hoc)
+
+Status: `completed` — 코드 `9cd784a` 외(아래 커밋), 결과는 저장소 밖 `workbench-ruleset-compare`
+
+- 승인 범위(2026-12-08): full-v1 결과를 본 **뒤** 추가한 사후 분석. full-v1 파일·DB·동결 룰·선정 기준·
+  manifest·엔진 매칭 의미는 바꾸지 않는다. VM·LLM·자체 룰 변경 없음. T4 정책 시뮬레이션은 결과 검토 후 별도 결정.
+- 구현: `rc_provenance.py`(Sigma 매치 레코드를 기존 `sysmon.relations.sample_related_keys`로 SAMPLE_RELATED·
+  NON_SAMPLE_TREE·UNKNOWN·NOT_APPLICABLE 분류, 트리 외부는 runner·Windows 경로·기타 하위 분류와 근거만 기록),
+  `rc_posthoc.py`(원시·출처 집계 분리, 기여 비교), `posthoc` 명령(여러 Run 병합, 같은 (룰, Case)는 먼저 준 Run
+  우선, 입력 Run 파일 해시 기록), `yara_collected` 보기. 테스트 19개(신규 6).
+- 광범위 Elastic Windows YARA(`full-v1-broad`, 749파일·2,099룰, Sigma 재실행 없음): 365초(룰 평가 합 358초),
+  MATCH 0, NO_MATCH 12,733(평가 가능 17 Case = 악성 15 + 비교 파일 있는 정상 2), NOT_EVALUABLE 3,745(sample 없는
+  정상 5 Case), ERROR·PARTIAL 0. A_plus는 광범위 + 공개 Sigma이며 패밀리 파일 3개 중 Elastic 2개만 포함
+  (signature-base `mal_win_amadey_jun25.yar`는 광범위 기준 밖). 중복 44쌍(2파일×22 Case)은 full-v1 결과 사용, 충돌 0.
+- 출처 결과(`posthoc-v1-broad`): 공개 Sigma 원시 매칭 악성 14/15 Case 중 샘플 관련 1(CASE-0003), 나머지 13은
+  트리 외부 매칭만(runner PowerShell 22·svchost 28·OneDrive 6 레코드), 불명 0. 자체 Sigma 매칭 8 Case 모두 샘플
+  관련. 샘플 Sigma∪YARA 기준 자체 룰만 식별 10 Case(공개 쪽 확인된 미탐), 둘 다 미식별 4(0005·0018·0019·0021).
+  Unseen: 대상 6, Sigma 평가 가능 5(0018 불가), 공개 Sigma 샘플 관련 0/5. 정상군 원시 매칭(A 5/7)은 제거하지 않음.
+- 2026-12-08 사용자 검토 후 완료 처리. 추가 공개 룰 탐색, 자체 룰 수정, 엔진 확장은 하지 않는다.
+- 수치 의미: 광범위 YARA 상태 16,478건은 749파일×22 Case의 파일 단위 상태이며 개별 룰은 2,099개이다.
+  A_plus는 패밀리 세트의 확장 집합이 아니라 광범위 세트로 교체한 대안 평가군이다.
+- PR: Draft #18(`feat/ruleset-comparison` → `main`), 병합은 승인 대상.
+
+## 2026-12-08 T4 단계적 분석 정책 시뮬레이션 (오프라인)
+
+Status: `completed` — 코드 `d4665e2`, 결과는 저장소 밖 `workbench-ruleset-compare/policy-simulation-v1`
+
+- 승인 범위: 저장된 결과·기록 기반 오프라인 시뮬레이션. VM 실행·LLM 호출 생략, 자동 분기, 실제 VM·LLM 실행,
+  엔진·룰·DB 변경 없음. 핵심 `src/` 코드는 바꾸지 않았다.
+- 구현: `rc_policy.py`(시나리오 S1·S2, 정책 P0·P1_family·P1_broad·P2, Case 판정, 증거 누락 위험, 집계, 보고서),
+  `rc_policy_data.py`(읽기 전용 기록 조회, Sysmon 샘플 관련 레코드 수), `policy` 명령(입력 해시·사후 분석 원본 Run
+  해시·DB 해시·룰별 정적 결과 재현 대조 후 실행, 실행 뒤 입력 불변 확인). 테스트 26개(신규 7).
+- S1(첫 Unseen 등록 2026-11-21T06:16:41Z 이전 동결 자체 YARA: RULE-0001·0002·0009·0010; 공개 룰은 2026-12-07~08
+  확보로 사후 비교): 공개 패밀리·광범위 YARA 정적 후보 0/6. P2 정적 후보 Unseen 2/6(0017, 0020), 연결 VM 실행
+  3회(성공 2) 505초가 가상 상한. 생략했다면 Sysmon 8,030레코드(샘플 관련 39)와 CASE-0017의 자체 Sigma 샘플 관련 매칭을
+  확보하지 못함. 정상 비교군 정적 매칭 0, 평가 불가 5(sample 없음).
+- S2(현재 룰, 사후 재분석, 개발 Case는 독립 평가 아님): P2 정적 후보 7(0001~0004, 0014, 0017, 0020), 기존 기록 재사용
+  후보 7, 추가 분석 1(0018). 연결 VM 실행 26회 5,998초(정적 매칭만 15회 3,432초)가 가상 상한. LLM 검토 후보 6 Case·
+  분석 13건, 비용 기록 없음. 정적 후보의 확정 소견 22건 중 VM 증거 의존 14(dynamic_only 7, derived_dynamic 7),
+  입력 파일만 4, 미확정 4.
+- 검증된 절감: 생략 결정 기록이 없어 0(미검증). 전체 시나리오 P0: VM 36회 9,338초(성공 22회 5,100초, 실패 14회
+  4,238초), LLM 분석 13건·번역 요청 13건.
+- 입력 무결성: full-v1·full-v1-broad·posthoc 두 결과 해시와 DB SHA-256·테이블 스냅숏 변화 없음.
+- 전체 회귀 테스트는 핵심 코드 변경이 없어 T5 통합 뒤 최종 동결 단계에서 실행한다.
+- 다음: T5 UI 연동(`summary.json` `schema_version` 1 사용) 범위 결정.
+
+## 2026-12-08 T5 Workbench 연구 평가 UI (읽기 전용)
+
+Status: `completed` — 코드 `c4eb684`·`b80c128`, 문서는 이 절과 같은 커밋. 실제 Snapshot은 저장소 밖
+`workbench-ruleset-compare/research-snapshot-v1.json`(SHA-256 `b5106980…70e3`, 도구 커밋 `c4eb684`).
+
+- 승인 범위: 기능 동결 부분 해제는 읽기 전용 Snapshot 어댑터, GET route, 템플릿·링크, Snapshot 생성 코드, 설정
+  전달(`ui serve --research-snapshot`), 테스트·문서에 한정. 엔진·데이터 모델·DB 스키마·룰·Benchmark/Validation 의미,
+  VM·LLM 실행, 실제 분석 생략은 바꾸지 않았다. 새 의존성·프레임워크·CDN·차트 라이브러리 없음.
+- 구현: `experiments/ruleset_compare/src/rc_snapshot.py`와 `snapshot` 명령(입력·DB 재해시, 정책 입력과 대조, 출력
+  위치 검사, 경로·샘플 해시 거부), `web/research.py`(상태 not_configured·loaded·unsupported_schema·invalid·
+  project_mismatch·empty, 없는 값은 None), `/research-evaluation` 템플릿(A–F), 메뉴·검증·대시보드 링크.
+- 화면 수치(실제 Snapshot, T3·T4 산출물 대조 테스트 통과): 22 Case(악성 15·정상 7), 최초 동결 평가 Unseen 3/6,
+  자체 YARA 6·Sigma 6, 재현 264/264; 악성 Sigma 공개 원시 14·샘플 관련 1·트리 외부만 13, 자체 8/8; 통합 1/15·
+  11/15·11/15, 자체만 10; 광범위 YARA 749 파일·2,099 룰·16,478 상태; Unseen 입력 YARA 0/6·2/6, 샘플 관련 Sigma
+  0/5·2/5, 통합 0/6·3/6, CASE-0018 Sigma 평가 불가; 정상군 원시 5/7·0/7(평가 가능 YARA 2·Sigma 5); S1·S2와 증거
+  위험은 T4와 같음.
+- 검증: 신규 UI 테스트 19, 실험 테스트 28(실제 대조 1은 `RC_REAL_OUTPUTS` 지정 시), 전체 회귀 787 passed·1 skipped(실제 대조 테스트, 별도 실행 통과),
+  ruff·mypy(src, 실험, 신규 테스트) 통과. DB SHA-256·테이블 스냅숏, manifest, T3·T4 산출물 해시 변화 없음.
+  `mypy src tests` strict의 기존 테스트 25건(이 브랜치에서 바뀌지 않은 7개 파일)은 범위 밖으로 남긴다.
+- 화면 확인: 실제 Snapshot으로 UI 실행, 스크린숏은 저장소 밖 `workbench-ruleset-compare/t5-screenshots/`.
+- 다음: T6 최종 통합·기능 동결(승인 대상). main 병합·iframe 브랜치 병합·로컬 main 재설정·릴리스 태그는 미승인.
+
 ## 2026-11-18 ADR-031 최종 버전 범위 (진행 중)
 
 Status: `in_progress` — 1단계(확정 사항 + 확정 기반 보고서) 완료

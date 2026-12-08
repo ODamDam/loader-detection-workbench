@@ -381,6 +381,18 @@ Case 상세의 **Evidence and detection analysis**(`/cases/<CASE>/analysis`)는 
 원격 bind, port forwarding 또는 reverse proxy로 노출하지 않는다. 전체 route,
 오류 및 보안 계약은 `docs/local-platform-ui-contract.md`를 참조한다.
 
+**연구 평가(Research Evaluation)**: `/research-evaluation`은 공개·자체 룰 비교, 출처 기반 사후 분석과
+단계적 분석 정책 시뮬레이션의 저장된 결과를 읽기 전용으로 보여준다(메뉴 탐지와 검증 → 연구 평가, 검증·대시보드에서
+링크). 결과는 오프라인에서 만든 Snapshot JSON(`schema_version` 1, 집계만)이며, 로컬 운영자가 UI 시작 시
+지정한다. 브라우저에서 파일을 고르거나 경로를 볼 수 없다.
+
+```powershell
+workbench ui serve .\workspace --port 8080 --research-snapshot ..\research-snapshot-v1.json
+```
+
+Snapshot이 없거나 손상·미지원 schema·다른 Project(내부 ULID 기준)이면 상태만 표시하고 다른 화면은 그대로
+동작한다. 생성 명령은 `experiments/ruleset_compare/README.md`의 T5 절을 본다. 실제 Snapshot은 저장소에 넣지 않는다.
+
 ## 11. 탐지 가설·YARA/Sigma 룰·벤치마크 검증 (ADR-023)
 
 Project 루트에서 실행한다. 룰 파일은 UTF-8 텍스트이며 최대 256 KiB이다.
