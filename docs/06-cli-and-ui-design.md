@@ -369,7 +369,8 @@ workbench ai compare CASE-NNNN [--analysis AIA-NNNN ...]
   `/cases/<CASE>/findings/<FND>/edit`, `/cases/<CASE>/findings/<FND>/confirm|withdraw`,
   `/cases/<CASE>/ai/<AIA>/<N>/adopt`. URL의 Case와 대상의 Case가 다르면 404.
 - 보고서: `/cases/<CASE>/workspace/report.html|md`. 미리보기는 `sandbox` iframe으로 띄우고 HTML은
-  CSP `default-src 'none'`를 유지한다.
+  CSP `default-src 'none'`를 유지한다. 성공한 `report.html` 응답만 같은 출처 iframe 삽입을 허용하고
+  (`frame-ancestors 'self'`, `X-Frame-Options: SAMEORIGIN`), 나머지 응답은 frame deny를 유지한다.
 - 수정 폼에 없는 참조 필드는 기존 값을 유지한다. 모든 서비스 오류는 기존 오류 화면으로 간다.
 
 ## 9. 정적 보고서 사이트 (ADR-029)
