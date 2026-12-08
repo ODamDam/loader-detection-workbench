@@ -37,6 +37,7 @@ from rc_posthoc import render_provenance_md, summarize_provenance
 from rc_project import ProjectReader
 from rc_provenance import POSTHOC_NOTE, provenance_rows
 from rc_report import render_markdown
+from rc_snapshot import build_snapshot, initial_evaluation, project_identity
 from rc_summary import check_reproduction, summarize
 
 from loader_detection_workbench.detection import sigma_engine, yara_engine
@@ -630,6 +631,82 @@ def cmd_policy(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    """Versioned UI snapshot from verified T3/T4 outputs (aggregates only)."""
+    if args.output.exists():
+        raise SystemExit(f"output {args.output} already exists")
+    repo_root = Path(__file__).resolve().parents[3]
+    for forbidden in (args.project, repo_root, *args.run, *args.posthoc, args.policy):
+        if _inside(args.output, forbidden):
+            raise SystemExit(f"output must be outside {forbidden}")
+    manifest = load_frozen(args.manifest)
+    manifest_sha = (
+        args.manifest.with_suffix(".sha256").read_text(encoding="ascii").split()[0]
+    )
+    db = args.project / "project.db"
+    before = _input_hashes([*args.run, *args.posthoc, args.policy], db)
+    runs = [_load_run(run_dir) for run_dir in args.run]
+    for run in runs:
+        reproduction = run["dir"] / "reproduction.json"
+        if reproduction.exists():
+            run["reproduction"] = json.loads(reproduction.read_text(encoding="utf-8"))
+    posthocs = [_load_posthoc(d) for d in args.posthoc]
+    primary, problems = check_policy_inputs(
+        manifest_sha, before["project_db"], runs, posthocs
+    )
+    policy_meta = json.loads(
+        (args.policy / "simulation.json").read_text(encoding="utf-8")
+    )
+    policy_summary = json.loads(
+        (args.policy / "summary.json").read_text(encoding="utf-8")
+    )
+    with (args.policy / "case-decisions.jsonl").open(encoding="utf-8") as stream:
+        decisions = [json.loads(line) for line in stream if line.strip()]
+    if policy_meta["manifest_sha256"] != manifest_sha:
+        problems.append("policy simulation used a different manifest")
+    if policy_meta["project_db_sha256"] != before["project_db"]:
+        problems.append("project database changed since the policy simulation")
+    for name, files in policy_meta["inputs"].items():
+        if before["dirs"].get(name) != files:
+            problems.append(f"policy input {name} differs from the given files")
+    if not policy_meta.get("inputs_unchanged_after_simulation"):
+        problems.append("policy simulation did not confirm unchanged inputs")
+    merged = merge_runs(runs)
+    if merged["conflicts"]:
+        problems.append(f"{len(merged['conflicts'])} conflicting rule results")
+    if problems:
+        raise SystemExit("input integrity check failed:\n" + "\n".join(problems))
+
+    post_hoc_rules = {
+        r["rule_key"].split(":", 1)[1].split("@", 1)[0]
+        for r in manifest["rules"]
+        if r["origin"] == "own" and r.get("post_hoc")
+    }
+    snapshot = build_snapshot(
+        generated_at=_now(),
+        tool_git_head=_git_head(),
+        project=project_identity(db),
+        manifest=manifest,
+        manifest_sha=manifest_sha,
+        runs=runs,
+        results=merged["results"],
+        primary=primary,
+        policy_meta=policy_meta,
+        policy_summary=policy_summary,
+        policy_decisions=decisions,
+        initial=initial_evaluation(db, post_hoc_rules),
+        sources=before["dirs"],
+    )
+    if _input_hashes([*args.run, *args.posthoc, args.policy], db) != before:
+        raise SystemExit("inputs changed while the snapshot was built")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(snapshot, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    print(f"snapshot -> {args.output}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -666,6 +743,14 @@ def main(argv: list[str] | None = None) -> int:
     policy.add_argument("--posthoc", type=Path, action="append", required=True)
     policy.add_argument("--output", type=Path, required=True)
     policy.set_defaults(func=cmd_policy)
+    snap = sub.add_parser("snapshot")
+    snap.add_argument("--manifest", type=Path, required=True)
+    snap.add_argument("--project", type=Path, required=True)
+    snap.add_argument("--run", type=Path, action="append", required=True)
+    snap.add_argument("--posthoc", type=Path, action="append", required=True)
+    snap.add_argument("--policy", type=Path, required=True)
+    snap.add_argument("--output", type=Path, required=True)
+    snap.set_defaults(func=cmd_snapshot)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result

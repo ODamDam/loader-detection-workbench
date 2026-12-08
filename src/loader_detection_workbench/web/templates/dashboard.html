@@ -2,7 +2,7 @@
 {% block title %}대시보드 — 탐지 검증 워크벤치{% endblock %}
 {% block content %}
   <h1>대시보드</h1>
-  <p class="lead">샘플 분석부터 룰 동결·검증·보고서까지의 진행 상황입니다. 모든 숫자는 이 Project의 현재 기록에서 계산합니다.</p>
+  <p class="lead">샘플 분석부터 룰 동결·검증·보고서까지의 진행 상황입니다. 모든 숫자는 이 Project의 현재 기록에서 계산합니다. 저장된 사후 평가 결과는 <a href="{{ url_for('web.research_evaluation') }}">연구 평가</a>에서 봅니다.</p>
 
   <section class="mb14 grid g6" aria-label="진행 지표">
     <div class="card kpi"><div class="l">등록 샘플</div><div class="v">{{ samples_total }}</div>

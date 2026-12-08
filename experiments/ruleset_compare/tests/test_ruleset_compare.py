@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -32,6 +33,7 @@ from rc_engine import (  # noqa: E402
 )
 from rc_manifest import build_manifest, load_frozen, write_frozen  # noqa: E402
 from rc_project import CaseInfo, Evidence, ProjectReader  # noqa: E402
+from rc_snapshot import raw_view, sensitive_values, with_malware  # noqa: E402
 from rc_summary import case_status, summarize  # noqa: E402
 
 from loader_detection_workbench.detection.service import DetectionService  # noqa: E402
@@ -40,6 +42,11 @@ from loader_detection_workbench.sample.sqlite_repository import (  # noqa: E402
     SQLiteSampleRepository,
 )
 from loader_detection_workbench.sysmon.records import SysmonRecord  # noqa: E402
+from loader_detection_workbench.web.research import (  # noqa: E402
+    SnapshotState,
+    load_research_snapshot,
+    research_view,
+)
 
 SIGMA_PROC = r"""
 title: Encoded PowerShell
@@ -1264,6 +1271,45 @@ def test_policy_command_checks_inputs_and_changes_nothing(tmp_path: Path) -> Non
     assert {d.name: {p.name: _sha(p) for p in d.iterdir()} for d in inputs} == hashes
     assert _sha(project / "project.db") == db
 
+    # T5: versioned UI snapshot from the verified outputs, aggregates only
+    snap = tmp_path / "snapshot" / "research.json"
+    snap_args = [*args[1:], "--policy", str(out)]
+    main(["snapshot", *snap_args, "--output", str(snap)])
+    text = snap.read_text(encoding="utf-8")
+    assert str(tmp_path) not in text and str(tmp_path).replace("\\", "/") not in text
+    data = json.loads(text)
+    assert sensitive_values(data) == []
+    project_id = json.loads((project / "project.json").read_text(encoding="utf-8"))
+    loaded = load_research_snapshot(snap, project_id["project"]["internal_id"])
+    assert loaded.state is SnapshotState.LOADED
+    assert load_research_snapshot(snap, "01ZZZZZZZZZZZZZZZZZZZZZZZZ").state is (
+        SnapshotState.PROJECT_MISMATCH
+    )
+    assert data["policy"]["scenarios"] == summary["scenarios"]
+    provenance = json.loads(
+        (post_all / "summary-provenance.json").read_text(encoding="utf-8")
+    )
+    # groups outside the study design (fixture "unclassified") are not shown
+    for name, groups in provenance["coverage"].items():
+        for group, entry in groups.items():
+            if group != "unclassified":
+                assert data["comparison"]["provenance"][name][group] == entry
+    raw = json.loads((base / "summary.json").read_text(encoding="utf-8"))
+    for group, entry in raw["coverage"]["B"]["sigma"].items():
+        if group == "unclassified":
+            continue
+        snap_entry = dict(data["comparison"]["raw"]["B"]["sigma"][group])
+        snap_entry.pop("not_evaluable_cases")
+        assert snap_entry == entry
+    assert data["sources"]["files"]["base"] == hashes["base"]
+    assert data["sources"]["project_db_sha256"] == db
+    view = research_view(data)
+    assert view["s1"] is not None and view["s2"] is not None
+    with pytest.raises(SystemExit, match="already exists"):
+        main(["snapshot", *snap_args, "--output", str(snap)])
+    with pytest.raises(SystemExit, match="outside"):
+        main(["snapshot", *snap_args, "--output", str(out / "research.json")])
+
     with pytest.raises(SystemExit, match="already exists"):
         main([*args, "--output", str(out)])
     with pytest.raises(SystemExit, match="outside"):
@@ -1274,3 +1320,125 @@ def test_policy_command_checks_inputs_and_changes_nothing(tmp_path: Path) -> Non
     with pytest.raises(SystemExit, match="files changed"):
         main([*args, "--output", str(tmp_path / "policy-2")])
     assert not (tmp_path / "policy-2").exists()
+
+
+def test_snapshot_sensitive_values_and_raw_not_evaluable() -> None:
+    assert sensitive_values({"note": "C:\\Users\\x", "url": "https://example"}) == [
+        "path-like value at note"
+    ]
+    assert sensitive_values({"sources": {"f": "a" * 64}}) == []
+    assert sensitive_values({"cases": ["b" * 64]}) == ["64-hex value at cases"]
+    cases = [
+        {"case_id": "CASE-0001", "group": "dev_detailed"},
+        {"case_id": "CASE-0002", "group": "unseen"},
+        {"case_id": "CASE-0003", "group": "benign"},
+    ]
+    entry = {"targets": 1, "evaluable": 1, "matched": 0, "matched_cases": []}
+    raw: dict[str, Any] = {
+        "case_status": {
+            "A": {
+                "sigma": {
+                    "CASE-0001": "NO_MATCH",
+                    "CASE-0002": "NOT_EVALUABLE",
+                    "CASE-0003": "MATCH",
+                }
+            }
+        },
+        "coverage": {
+            "A": {
+                "sigma": {
+                    "dev_detailed": dict(entry),
+                    "unseen": {**entry, "evaluable": 0},
+                    "benign": {**entry, "matched": 1, "matched_cases": ["CASE-0003"]},
+                }
+            }
+        },
+    }
+    groups = raw_view(raw, cases, "A", "sigma")
+    assert groups["malware"]["targets"] == 2
+    assert groups["malware"]["evaluable"] == 1
+    assert groups["malware"]["not_evaluable_cases"] == ["CASE-0002"]
+    assert groups["benign"]["not_evaluable_cases"] == []
+    assert with_malware({"benign": entry})["malware"] == {}
+
+
+@pytest.mark.skipif(
+    not os.environ.get("RC_REAL_OUTPUTS"),
+    reason="local check against the real T3/T4 outputs (RC_REAL_OUTPUTS)",
+)
+def test_real_snapshot_matches_t3_t4_outputs() -> None:
+    root = Path(os.environ["RC_REAL_OUTPUTS"])
+    data = json.loads((root / "research-snapshot-v1.json").read_text(encoding="utf-8"))
+
+    def load(rel: str) -> Any:
+        return json.loads((root / rel).read_text(encoding="utf-8"))
+
+    policy = load("policy-simulation-v1/summary.json")
+    assert data["policy"]["scenarios"] == policy["scenarios"]
+    for posthoc in ("posthoc-v1-base", "posthoc-v1-broad"):
+        prov = load(f"{posthoc}/summary-provenance.json")
+        for name, groups in prov["coverage"].items():
+            for group, entry in groups.items():
+                assert data["comparison"]["provenance"][name][group] == entry
+    full = load("full-v1/summary.json")
+    for name, views in full["coverage"].items():
+        for view, groups in views.items():
+            for group, entry in groups.items():
+                snap_entry = dict(data["comparison"]["raw"][name][view][group])
+                snap_entry.pop("not_evaluable_cases")
+                assert snap_entry == entry
+    assert data["reproduction"]["counts"] == load("full-v1/reproduction.json")["counts"]
+
+    # Figures reported for T3/T4, as the page shows them.
+    v = research_view(data)
+    o = v["overview"]
+    assert (o["cases_total"], o["malware"], o["benign"]) == (22, 15, 7)
+    assert (o["initial_unseen"], o["own_yara"], o["own_sigma"]) == ("3/6", 6, 6)
+    assert o["reproduction"] == "264/264"
+    prov_m = {r["set"]: r["m"] for r in v["prov_rows"]}
+    a, b, c = prov_m["A"], prov_m["B"], prov_m["C"]
+    assert len(a["sigma_raw_matched"]) == 14
+    assert len(a["sigma_sample_matched"]) == 1
+    assert len(a["sigma_non_sample_only"]) == 13
+    assert len(b["sigma_raw_matched"]) == len(b["sigma_sample_matched"]) == 8
+    assert [len(x["sample_sigma_or_yara_matched"]) for x in (a, b, c)] == [1, 11, 11]
+    assert len(v["contribution"]["own_only_confirmed"]) == 10
+    broad = v["public_yara"]["broad"]
+    assert (broad["files"], broad["rules"]) == (749, 2099)
+    u = v["unseen"]
+    assert (len(u["A"]["yara_input_matched"]), len(u["B"]["yara_input_matched"])) == (
+        0,
+        2,
+    )
+    assert (len(u["A"]["sigma_sample_matched"]), u["A"]["sigma_evaluable"]) == (0, 5)
+    assert len(u["B"]["sigma_sample_matched"]) == 2
+    assert len(u["B"]["sample_sigma_or_yara_matched"]) == 3
+    assert v["unseen_sigma_not_evaluable"] == ["CASE-0018"]
+    bn = v["benign"]
+    assert (bn["A"]["raw_any"]["matched"], bn["B"]["raw_any"]["matched"]) == (5, 0)
+    assert (bn["A"]["yara_input"]["evaluable"], bn["A"]["sigma"]["evaluable"]) == (2, 5)
+    s1 = {r["name"]: r for r in v["s1"]["rows"]}
+    s2 = {r["name"]: r for r in v["s2"]["rows"]}
+    assert len(s1["P1_broad"]["static"]) == 0 and len(s1["P2"]["static"]) == 2
+    assert (s1["P2"]["bound_runs"], s1["P2"]["bound_seconds"]) == (3, 505.0)
+    assert v["s1"]["p0"]["llm"] == 0
+    assert (len(s2["P2"]["static"]), len(s2["P2"]["reuse"])) == (7, 7)
+    assert (s2["P2"]["static_bound_runs"], s2["P2"]["static_bound_seconds"]) == (
+        15,
+        3432.0,
+    )
+    assert (s2["P2"]["bound_runs"], s2["P2"]["bound_seconds"]) == (26, 5998.0)
+    assert s2["P2"]["llm_linked"] == 13
+    assert s2["P2"]["verified_status"] == "unverified"
+    r1, r2 = s1["P2"]["risk"], s2["P2"]["risk"]
+    assert (r1["sysmon_records"], r1["sample_related_records"]) == (8030, 39)
+    assert (r2["sysmon_records"], r2["sample_related_records"]) == (20462, 215)
+    assert len(r2["sigma_sample_match_cases"]["B"]) == 4
+    assert len(r2["sigma_sample_match_cases"]["A"]) == 1
+    assert s2["P2"]["findings"] == {
+        "vm_dependent": 14,
+        "input_only": 4,
+        "undetermined": 4,
+        "total": 22,
+    }
+    assert len(r2["llm_analyses_with_vm_evidence"]) == 9

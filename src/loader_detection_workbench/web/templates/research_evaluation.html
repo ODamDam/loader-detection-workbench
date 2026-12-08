@@ -1,0 +1,234 @@
+{% extends "base.html" %}
+{% block title %}연구 평가 — 탐지 검증 워크벤치{% endblock %}
+{% macro v(x, unit='') -%}
+  {%- if x is none -%}<span class="note missing">기록 없음</span>{%- else -%}{{ x }}{{ unit }}{%- endif -%}
+{%- endmacro %}
+{% macro n(x) -%}
+  {%- if x is none -%}<span class="note missing">기록 없음</span>{%- elif x is sequence and x is not string -%}{{ x|length }}{%- else -%}{{ x }}{%- endif -%}
+{%- endmacro %}
+{% macro cases(x) -%}
+  {%- set s = cids(x) -%}{%- if s is none -%}<span class="note missing">기록 없음</span>{%- else -%}{{ s }}{%- endif -%}
+{%- endmacro %}
+{% macro mapping(x) -%}
+  {%- if x is none -%}<span class="note missing">기록 없음</span>{%- elif x -%}{% for k, val in x|dictsort %}{{ k }} {{ val }}{% if not loop.last %} · {% endif %}{% endfor %}{%- else -%}-{%- endif -%}
+{%- endmacro %}
+{% macro cell(c) -%}
+  {{ v(frac(c.matched, c.evaluable)) }} <small class="note">대상 {{ v(c.targets) }}</small>
+{%- endmacro %}
+{% block content %}
+  <h1>연구 평가 <small class="note">Research Evaluation</small></h1>
+  <p class="lead">저장된 평가 결과를 읽기 전용으로 보여 줍니다. 이 화면은 평가를 실행하거나 VM·LLM 분석을 생략하지 않습니다.</p>
+
+  {% if not view %}
+    <section class="card" aria-live="polite">
+      <div class="row"><h2 class="m0">Snapshot 상태</h2><span class="sp"></span>
+        <span class="pill {{ 'p-warn' if snapshot.state.value in ('not_configured', 'empty') else 'p-bad' }}">{{ snapshot.state.value }}</span></div>
+      <p class="{{ 'notice' if snapshot.state.value == 'not_configured' else 'warning' }}">{{ snapshot.message }}{% if snapshot.detail %} <small>({{ snapshot.detail }})</small>{% endif %}</p>
+      <p class="note">Snapshot은 저장된 평가 산출물에서 오프라인으로 만들고(<code>experiments/ruleset_compare … snapshot</code>), UI 시작 시 <code>workbench ui serve PROJECT --research-snapshot SNAPSHOT_JSON</code>으로 지정합니다. 다른 화면은 Snapshot과 관계없이 동작합니다.</p>
+    </section>
+  {% else %}
+    {% set o = view.overview %}
+    <div class="lock mb14">사후 분석(Post-hoc analysis): 룰 비교·출처 분석·정책 시뮬레이션은 최초 동결 평가 뒤에 저장된 데이터로 수행했습니다. 검증된 절감(Verified savings): not validated.</div>
+    <p class="note">Project {{ view.project.display_id }} · Snapshot 생성 {{ view.generated_at }}</p>
+
+    <h2 id="overview">A. 연구 평가 개요</h2>
+    <section class="mb14 grid g4" aria-label="개요 지표">
+      <div class="card kpi"><div class="l">전체 Case</div><div class="v">{{ v(o.cases_total) }}</div>
+        <div class="s">악성 {{ v(o.malware) }} · 정상 {{ v(o.benign) }}</div></div>
+      <div class="card kpi"><div class="l">최초 동결 평가 · Unseen</div><div class="v">{{ v(o.initial_unseen) }}</div>
+        <div class="s">탐지 Case {{ cases(o.initial_unseen_cases) }} · 정상군 오탐 {{ v(o.initial_benign_fp) }}</div></div>
+      <div class="card kpi"><div class="l">자체 동결 룰</div><div class="v">YARA {{ v(o.own_yara) }} · Sigma {{ v(o.own_sigma) }}</div>
+        <div class="s">최초 평가 이후 동결 {{ n(o.own_post_hoc) }}개</div></div>
+      <div class="card kpi"><div class="l">자체 룰 결과 재현</div><div class="v">{{ v(o.reproduction) }}</div>
+        <div class="s">저장된 Validation Run 결과와 같은 (룰, Case)</div></div>
+    </section>
+    <section class="card mb14">
+      <h3 class="m0">평가 종류와 시점</h3>
+      <table class="mt8">
+        <thead><tr><th>평가</th><th>시점</th><th>구분</th></tr></thead>
+        <tbody>
+          {% for e in o.evaluations or [] %}
+            <tr><td>{{ {'initial_frozen_evaluation': '최초 동결 평가 (Validation Run)', 'rule_comparison': '공개·자체 룰 비교', 'provenance_analysis': '출처 기반 분석', 'policy_simulation': '단계적 분석 정책 시뮬레이션'}.get(e.kind, e.kind) }}</td>
+              <td>{{ v(e.at) }}</td><td>{% if e.post_hoc %}<span class="pill p-warn">Post-hoc analysis</span>{% else %}<span class="pill p-ok">최초 평가</span>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p class="note">최초 동결 평가: {{ mapping(o.initial_benchmarks[0] if o.initial_benchmarks else none) }} · 런 {{ v(o.initial_runs) }}개, 룰 {{ n(o.initial_rules) }}개. 이후 동결된 룰의 런 {{ cases(o.later_post_hoc_runs) }}은 최초 평가에 넣지 않습니다.</p>
+    </section>
+
+    <h2 id="comparison">B. 공개·자체 룰 비교</h2>
+    <section class="card mb14">
+      <h3 class="m0">원시 매칭 (Raw match) · 악성 Case</h3>
+      <p class="note">칸 = 매칭 Case / 평가 가능 Case (대상 Case). 평가 불가(Not evaluable)는 미탐으로 세지 않습니다. 매칭 수는 탐지율이 아닙니다.</p>
+      <div class="scroll-x"><table class="mt8">
+        <thead><tr><th>평가군</th><th>구성</th><th>Any</th><th>YARA (입력 파일)</th><th>Sigma</th></tr></thead>
+        <tbody>
+          {% for r in view.raw_rows %}
+            <tr><td><b>{{ r.set }}</b></td><td><small>{{ view.set_definitions.get(r.set, '') }}</small></td>
+              <td>{{ cell(r.malware.any) }}</td><td>{{ cell(r.malware.yara_input) }}</td><td>{{ cell(r.malware.sigma) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="card mb14">
+      <h3 class="m0">출처 기반 사후 분석 (Sample-related match) · 악성 Case</h3>
+      <p class="note">Sigma 매치 레코드가 샘플 프로세스 트리에 있는지 기존 관계 분석으로 판정했습니다. 트리 외부 매칭을 정상 행위로 확정하지 않습니다.</p>
+      <div class="scroll-x"><table class="mt8">
+        <thead><tr><th>평가군</th><th>Sigma 평가 가능</th><th>Raw match</th><th>Sample-related match</th><th>트리 외부 매칭만</th><th>출처 불명</th><th>YARA + 샘플 관련 Sigma (사후 식별)</th></tr></thead>
+        <tbody>
+          {% for r in view.prov_rows %}
+            <tr><td><b>{{ r.set }}</b></td><td>{{ v(frac(r.m.sigma_evaluable, r.m.targets)) }}</td>
+              <td>{{ n(r.m.sigma_raw_matched) }}</td><td>{{ n(r.m.sigma_sample_matched) }}</td>
+              <td>{{ n(r.m.sigma_non_sample_only) }}</td><td>{{ n(r.m.sigma_uncertain) }}</td>
+              <td>{{ v(frac(r.m.sample_sigma_or_yara_matched, r.m.targets)) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% set c = view.contribution %}
+      <p class="mt8">자체 룰(B) 대 공개 룰(A), 샘플 관련 기준:
+        둘 다 {{ n(c.both if c else none) }} ({{ cases(c.both if c else none) }}) ·
+        공개만 {{ n(c.public_only if c else none) }} ·
+        <b>자체만(공개 미탐 확인) {{ n(c.own_only_confirmed if c else none) }}</b> ({{ cases(c.own_only_confirmed if c else none) }}) ·
+        자체만(공개 불확실) {{ n(c.own_only_uncertain if c else none) }} ·
+        둘 다 아님 {{ n(c.neither if c else none) }} ({{ cases(c.neither if c else none) }})</p>
+      {% if view.confounders %}
+        <p class="note">트리 외부 매칭이 많은 공개 룰: {% for x in view.confounders %}{{ x.rule }} ({{ n(x.cases) }} Case, {{ mapping(x.record_subcategories) }}){% if not loop.last %} · {% endif %}{% endfor %}</p>
+      {% endif %}
+    </section>
+
+    {% set py = view.public_yara or {} %}
+    <section class="card mb14">
+      <h3 class="m0">공개 YARA 검사 규모</h3>
+      <table class="mt8">
+        <thead><tr><th>세트</th><th>파일</th><th>개별 룰</th><th>(파일 × Case) 상태</th><th>상태별</th><th>매칭 Case</th><th>실행 시간</th></tr></thead>
+        <tbody>
+          <tr><td>패밀리 특화</td><td>{{ v(py.family.files if py.family else none) }}</td><td>{{ v(py.family.rules if py.family else none) }}</td>
+            <td>{{ v(py.family.status_rows if py.family else none) }}</td><td>{{ mapping(py.family.by_status if py.family else none) }}</td><td>{{ n(py.family.matched_cases if py.family else none) }}</td><td>-</td></tr>
+          <tr><td>광범위 Elastic Windows</td><td>{{ v(py.broad.files if py.broad else none) }}</td><td>{{ v(py.broad.rules if py.broad else none) }}</td>
+            <td>{{ v(py.broad.status_rows if py.broad else none) }}</td><td>{{ mapping(py.broad.by_status if py.broad else none) }}</td><td>{{ n(py.broad.matched_cases if py.broad else none) }}</td><td>{{ v(py.broad.wall_seconds if py.broad else none, '초') }}</td></tr>
+        </tbody>
+      </table>
+      <p class="note">상태 수는 파일 단위 (파일 × Case)이며 개별 룰 수와 다릅니다. A_plus는 A의 확장 집합이 아니라 광범위 YARA로 교체한 대안 평가군입니다{% if py.family_files_not_in_broad %} (광범위 세트에 없는 패밀리 파일: {{ py.family_files_not_in_broad|join(', ') }}){% endif %}.</p>
+    </section>
+
+    <h2 id="unseen">C. 기존 Unseen 및 정상 비교군</h2>
+    <section class="grid g2 mb14">
+      <div class="card">
+        <h3 class="m0">Unseen 후속 비교 (Post-hoc analysis)</h3>
+        <table class="mt8">
+          <thead><tr><th>평가군</th><th>입력 YARA</th><th>샘플 관련 Sigma</th><th>통합 사후 식별</th></tr></thead>
+          <tbody>
+            {% for name, u in view.unseen|dictsort %}
+              <tr><td><b>{{ name }}</b></td><td>{{ v(frac(u.yara_input_matched, u.yara_input_evaluable)) }}</td>
+                <td>{{ v(frac(u.sigma_sample_matched, u.sigma_evaluable)) }}</td>
+                <td>{{ v(frac(u.sample_sigma_or_yara_matched, u.targets)) }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <p class="note">분모는 평가 가능 Case입니다(통합은 대상 Case). Sigma 평가 불가(Not evaluable): {{ cases(view.unseen_sigma_not_evaluable) }}. 최초 동결 평가 결과는 개요의 {{ v(o.initial_unseen) }}입니다.</p>
+      </div>
+      <div class="card">
+        <h3 class="m0">정상 비교군</h3>
+        <table class="mt8">
+          <thead><tr><th>평가군</th><th>관측된 원시 매칭</th><th>YARA 평가 가능</th><th>Sigma 평가 가능</th><th>매칭 Case</th></tr></thead>
+          <tbody>
+            {% for name, b in view.benign|dictsort %}
+              <tr><td><b>{{ name }}</b></td><td>{{ v(frac(b.raw_any.matched, b.raw_any.targets)) }}</td>
+                <td>{{ v(frac(b.yara_input.evaluable, b.yara_input.targets)) }}</td><td>{{ v(frac(b.sigma.evaluable, b.sigma.targets)) }}</td>
+                <td>{{ cases(b.raw_any.matched_cases) }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <p class="note">관측된 정상군 매칭이며 확정 오탐이 아닙니다(검토 전). 최초 동결 평가의 확정 오탐은 {{ v(o.initial_benign_fp) }}입니다.</p>
+      </div>
+    </section>
+
+    <h2 id="policy">D. 단계적 분석 정책 시뮬레이션</h2>
+    <p class="note">정적 매칭은 악성 확정이나 분석 생략의 충분조건이 아닙니다. 검토 후보(Review candidate)는 실제 생략이 아니며, VM 시간은 가상 절감 상한(Hypothetical upper bound)입니다. LLM 토큰·비용 기록이 없어 금액 절감은 계산하지 않습니다.</p>
+    {% for key, s, title in [('S1', view.s1, 'S1 · 신규 입력 (Unseen, 사전 동결 자체 룰)'), ('S2', view.s2, 'S2 · 기존 데이터 재분석 (악성 전체, 현재 룰)')] %}
+      <section class="card mb14">
+        <h3 class="m0">{{ title }}</h3>
+        {% if s is none %}
+          <p class="warning">이 시나리오의 결과가 Snapshot에 없습니다.</p>
+        {% else %}
+          <p class="note">{{ s.definition }}</p>
+          <p>기준선 P0 (저장된 기록): VM 실행 {{ v(s.p0.runs) }}회 ({{ mapping(s.p0.by_status) }}), {{ v(s.p0.seconds, '초') }} (성공 {{ v(s.p0.seconds_succeeded) }} · 실패 {{ v(s.p0.seconds_failed) }}); 프로파일 {{ mapping(s.p0.profiles) }}; LLM 분석 기록 {{ v(s.p0.llm) }}건{% if s.p0.llm_cases %} ({{ cases(s.p0.llm_cases) }}){% endif %}.</p>
+          <ul class="note">{% for name, text in view.policy_definitions|dictsort %}<li><b>{{ name }}</b>: {{ text }}</li>{% endfor %}</ul>
+          <div class="scroll-x"><table class="mt8">
+            <thead><tr><th>정책</th><th>대상</th><th>정적 평가 가능</th><th>정적 매칭 후보</th><th>기존 기록 재사용 후보</th><th>추가 분석 필요</th><th>평가 불가</th><th>연결 VM 실행 (가상 상한)</th><th>정적 후보만</th><th>검증된 절감</th><th>LLM 분석 검토 후보</th></tr></thead>
+            <tbody>
+              {% for r in s.rows %}
+                {% if r.missing %}
+                  <tr><td>{{ r.name }}</td><td colspan="10" class="warning">결과 없음</td></tr>
+                {% else %}
+                  <tr><td><b>{{ r.name }}</b>{% if r.temporal %}<br><small class="note">{{ mapping(r.temporal) }}</small>{% endif %}</td>
+                    <td>{{ v(r.targets) }}</td><td>{{ v(r.static_evaluable) }}</td>
+                    <td>{{ v(frac(r.static, r.static_evaluable)) }}{% if r.static %} <small>({{ cases(r.static) }})</small>{% endif %}</td>
+                    <td>{{ n(r.reuse) }}</td><td>{{ n(r.additional) }}</td><td>{{ n(r.not_evaluable) }}</td>
+                    <td>{{ v(r.bound_runs, '회') }} · {{ v(r.bound_seconds, '초') }}</td>
+                    <td>{{ v(r.static_bound_runs, '회') }} · {{ v(r.static_bound_seconds, '초') }}</td>
+                    <td>{% if r.verified_status == 'unverified' %}not validated{% else %}{{ v(r.verified_status) }}{% endif %}</td>
+                    <td>{{ n(r.llm_review) }} Case · 분석 {{ v(r.llm_linked) }}건</td></tr>
+                {% endif %}
+              {% endfor %}
+            </tbody>
+          </table></div>
+          {% if key == 'S1' %}
+            <p class="note">공개 룰은 모든 Case 분석 뒤에 확보한 버전이므로 S1의 공개 룰 결과는 사후 비교입니다. 자체 룰은 Case 등록 전에 동결된 것만 씁니다.</p>
+          {% elif view.overlap %}
+            <p class="note">분류는 Case마다 하나입니다(정적 매칭 우선). 정적 매칭 후보 중 저장된 성공 VM 실행이 있는 Case: {{ cases(view.overlap.s2_static_match_with_stored_vm_runs) }}. 후보 수를 합산하지 않습니다.</p>
+          {% endif %}
+        {% endif %}
+      </section>
+    {% endfor %}
+
+    <h2 id="risk">E. 증거 누락 위험 (정적 매칭 후보의 VM 실행을 가상으로 생략할 때)</h2>
+    <section class="grid g2 mb14">
+      {% for key, s, meaning in [('S1', view.s1, '최초 분석에서 확보하지 못했을 증거'), ('S2', view.s2, '재분석에서 새로 확보하지 못할 증거 — 기존 저장 증거는 그대로 남습니다')] %}
+        {% set p2 = (s.rows|selectattr('name', 'equalto', 'P2')|first) if s else none %}
+        {% set r = p2.risk if p2 and not p2.missing else none %}
+        <div class="card">
+          <h3 class="m0">{{ key }} · P2 정적 매칭 후보</h3>
+          <p class="note">{{ meaning }}. 기존 기록 재사용 후보의 위험은 포함하지 않습니다.</p>
+          {% if r is none %}
+            <p class="warning">위험 집계가 Snapshot에 없습니다.</p>
+          {% else %}
+            <ul>
+              <li>대상 Case {{ cases(r.cases) }}</li>
+              <li>성공 VM 실행 {{ v(r.vm_runs_succeeded) }} · 회수 파일 {{ v(r.vm_collected_files) }}</li>
+              <li>Sysmon {{ v(r.sysmon_records) }}레코드, 샘플 관련 {{ v(r.sample_related_records) }}레코드</li>
+              <li>샘플 관련 Sigma 매칭 Case: {% for name, lst in (r.sigma_sample_match_cases or {})|dictsort %}{{ name }} {{ n(lst) }}{% if lst %} ({{ cases(lst) }}){% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</li>
+              {% set fg = p2.findings %}
+              <li>확정 소견 {{ v(fg.total if fg else none) }}건: VM 증거 의존 {{ v(fg.vm_dependent if fg else none) }} · 입력 파일만 {{ v(fg.input_only if fg else none) }} · 연결 불명 {{ v(fg.undetermined if fg else none) }} <small class="note">({{ mapping(r.finding_dependency_counts) }})</small></li>
+              <li>VM 증거를 입력으로 쓴 LLM 분석 {{ n(r.llm_analyses_with_vm_evidence) }}건</li>
+            </ul>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </section>
+    <p class="note">소견 의존성은 기록된 증거 연결만 따릅니다: dynamic_only·derived_dynamic = VM 증거 의존, static_only = 입력 파일만, undetermined = 연결 없음(중요도 점수를 만들지 않음).</p>
+
+    {% set src = view.sources %}
+    <h2 id="basis">F. 평가 근거와 연구 한계</h2>
+    <section class="grid g2 mb14">
+      <div class="card">
+        <h3 class="m0">근거</h3>
+        <ul>
+          <li>도구 커밋: {% for name, commit in (src.tool_commits or {})|dictsort %}{{ name }} <code>{{ (commit or '기록 없음')[:12] }}</code>{% if not loop.last %} · {% endif %}{% endfor %}</li>
+          <li>Manifest SHA-256 <code>{{ ((src.manifest.sha256 or '')[:16] if src.manifest else '') or '기록 없음' }}…</code>, 동결 {{ v(src.manifest.frozen_at if src.manifest else none) }}, 기준 {{ v(src.manifest.criteria_version if src.manifest else none) }}</li>
+          <li>공개 룰 확보 시점: {% for r in (src.manifest.public_repositories if src.manifest else []) %}{{ r.id }} {{ r.commit_date }}{% if not loop.last %} · {% endif %}{% endfor %}</li>
+          <li>엔진: {{ mapping(src.engines) }}</li>
+          <li>입력 산출물: {% for name, files in (src.files or {})|dictsort %}{{ name }} {{ files|length }}개 파일{% if not loop.last %} · {% endif %}{% endfor %} (SHA-256은 Snapshot에 기록)</li>
+          <li>무결성: 정책 실행 뒤 입력 불변 {{ v(src.inputs_unchanged_after_simulation) }}, 병합 충돌 {{ v(src.posthoc_conflicting_pairs) }}</li>
+        </ul>
+        <details><summary>무결성 점검 항목</summary><ul>{% for x in src.integrity_checks or [] %}<li>{{ x }}</li>{% endfor %}</ul></details>
+      </div>
+      <div class="card">
+        <h3 class="m0">연구 한계</h3>
+        <ul>{% for x in view.limitations %}<li>{{ x }}</li>{% else %}<li><span class="note missing">기록 없음</span></li>{% endfor %}</ul>
+        <p class="note">용어: Raw match · Sample-related match · Not evaluable · Post-hoc analysis · Review candidate · Hypothetical upper bound · Verified savings: not validated</p>
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}
