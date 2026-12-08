@@ -43,6 +43,8 @@ $R = "$env:USERPROFILE\source\repos"
 - `summarize --manifest ... --run DIR`: 평가를 다시 하지 않고 `summary.*`만 다시 만든다.
 - `posthoc --manifest ... --project ... --run DIR [--run DIR ...] --output NEW`: 사후 출처 분석(아래). 저장된
   결과를 합칠 뿐 다시 평가하지 않는다. 입력 Run 디렉터리는 읽기만 하고 파일 해시를 `posthoc.json`에 남긴다.
+- `policy --manifest ... --project ... --run DIR ... --posthoc DIR ... --output NEW`: 단계적 분석 정책 시뮬레이션
+  (아래). 저장된 결과와 기록만 읽는다.
 
 테스트: `.\.venv\Scripts\python.exe -m pytest experiments\ruleset_compare\tests`
 
@@ -121,6 +123,44 @@ Case 단위(Sigma): `SAMPLE_MATCH`(샘플 관련 매치 룰 하나 이상), `UNC
 여러 Run을 합칠 때(예: full-v1 + 광범위 YARA) 같은 (룰, Case) 쌍은 먼저 준 Run의 결과를 쓰고, 상태가 다른
 쌍은 `conflicting_pairs`로 남긴다. 출력: `posthoc.json`(메타·입력 해시), `summary-raw.json/.md`,
 `provenance.jsonl`(매치 결과별 레코드 분류, YARA는 증거 origin·stage), `summary-provenance.json/.md`.
+
+## 단계적 분석 정책 시뮬레이션 (T4, 오프라인)
+
+저장된 비교 결과·사후 출처 분석·분석 Project 기록만으로, 입력 파일 정적 검사를 분석 앞단에 두었다면 어떤 Case가
+VM·LLM 검토 후보가 되었을지와 그때 확보하지 못했을 증거를 집계한다. VM 실행·LLM 호출을 생략·실행·변경하지 않는다.
+정적 매칭은 악성 확정이나 분석 생략의 충분조건이 아니다.
+
+| 시나리오 | 대상 | 룰 |
+|---|---|---|
+| `S1` 신규 입력 | Unseen + 정상 비교군 | 첫 Unseen Case 등록 전에 동결된 자체 YARA만. 공개 룰은 모든 Case 이후 확보 → 사후 비교로 표시 |
+| `S2` 기존 데이터 재분석 | 전체 22 Case | 현재 동결 룰. 룰 개발에 쓴 Case(개발 Benchmark 소속)는 독립 평가가 아님을 표시 |
+
+| 정책 | 내용 |
+|---|---|
+| `P0` | 저장된 VM 실행·LLM 분석 기록 그대로(기준선) |
+| `P1_family`, `P1_broad` | 공개 패밀리 / 광범위 Elastic YARA를 입력 파일에만 적용 |
+| `P2` | 공개(패밀리·광범위)·자체 YARA를 입력 파일에 적용, S2에서는 기존 기록을 재사용 후보로 |
+
+- 정적 검사는 `yara_input` 보기(VM 실행 전 파일)만 쓴다. VM 회수 파일의 YARA 매칭이나 Sigma 매칭은 정적 후보가
+  되지 않는다. 룰별 정적 결과는 저장된 A·A_plus·B·B_initial 상태와 같은지 실행 전에 대조한다.
+- Case 분류: `STATIC_MATCH`, `RECORD_REUSE`(S2 P2, 성공한 VM 실행 기록이 있음; 재사용 충분성은 `unverified`),
+  `ADDITIONAL_ANALYSIS`, `NOT_EVALUABLE`(입력 파일 없음). VM 검토 후보는 악성 Case의 앞의 두 분류이다. 정상
+  비교군 매칭과 평가 불가는 그대로 따로 둔다.
+- VM 자원: 후보 Case에 연결된 저장 실행을 실행 ID로 한 번씩만 센 **가상 상한**(성공·실패 시간 분리)이다. 생략
+  결정 기록이 없으므로 `verified_savings`는 항상 `unverified`, 0이다.
+- LLM: 분석 ID, 호출 시각, 호출 당시 입력에 VM 증거(Sysmon)가 있었는지, 번역 요청 수(`request_sha256` 기준). 토큰·
+  비용 필드가 없어 비용은 `not_recorded`.
+- 증거 누락 위험(악성 Case): 성공 실행, 회수 파일, Sysmon 레코드와 샘플 관련 레코드(`sample_related_keys`), Sigma
+  원시·샘플 관련 상태, 회수 파일 YARA 상태, 확정 소견의 의존성, VM 증거를 입력으로 쓴 LLM 분석. 소견 의존성은 기록된
+  연결만 따른다: 증거 소견은 인용 Artifact 단계(`static_only`·`dynamic_only`·`mixed`), 연결·메커니즘 소견은 인용
+  소견(`derived_static`·`derived_dynamic`), 연결이 없으면 `undetermined`(중요도 점수를 만들지 않음). S1에서는 생략 시
+  확보하지 못했을 증거, S2에서는 이미 저장된 증거가 남고 재실행으로 새로 얻을 증거만 잃는다는 뜻이다.
+- 검사 비용: (룰 파일, Case)별 YARA 평가 시간 합. 회수 파일이 있는 Case는 그 시간이 회수 파일 검사를 포함한다.
+
+출력: `simulation.json`(조건, 입력 디렉터리 파일 해시, DB·manifest 해시, 도구 커밋, 무결성 점검 목록, 실행 후 입력
+불변 여부), `case-decisions.jsonl`(시나리오×Case 판정과 근거·미확정 사유), `summary.json`(`schema_version` 1:
+`scenarios.{S1,S2}.policies.{P0,P1_family,P1_broad,P2}`의 군별 분류, VM 상한, 검증 절감, LLM, 증거 누락 위험,
+정상군, 검사 비용; `rule_timing`, `counts_semantics`, `denominators`, `limitations`), `summary.md`.
 
 ## 알려진 한계
 
