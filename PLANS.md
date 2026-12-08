@@ -69,6 +69,28 @@ Status: `completed` — 코드 `d4665e2`, 결과는 저장소 밖 `workbench-rul
 - 전체 회귀 테스트는 핵심 코드 변경이 없어 T5 통합 뒤 최종 동결 단계에서 실행한다.
 - 다음: T5 UI 연동(`summary.json` `schema_version` 1 사용) 범위 결정.
 
+## 2026-12-08 T5 Workbench 연구 평가 UI (읽기 전용)
+
+Status: `completed` — 코드 `c4eb684`·`b80c128`, 문서는 이 절과 같은 커밋. 실제 Snapshot은 저장소 밖
+`workbench-ruleset-compare/research-snapshot-v1.json`(SHA-256 `b5106980…70e3`, 도구 커밋 `c4eb684`).
+
+- 승인 범위: 기능 동결 부분 해제는 읽기 전용 Snapshot 어댑터, GET route, 템플릿·링크, Snapshot 생성 코드, 설정
+  전달(`ui serve --research-snapshot`), 테스트·문서에 한정. 엔진·데이터 모델·DB 스키마·룰·Benchmark/Validation 의미,
+  VM·LLM 실행, 실제 분석 생략은 바꾸지 않았다. 새 의존성·프레임워크·CDN·차트 라이브러리 없음.
+- 구현: `experiments/ruleset_compare/src/rc_snapshot.py`와 `snapshot` 명령(입력·DB 재해시, 정책 입력과 대조, 출력
+  위치 검사, 경로·샘플 해시 거부), `web/research.py`(상태 not_configured·loaded·unsupported_schema·invalid·
+  project_mismatch·empty, 없는 값은 None), `/research-evaluation` 템플릿(A–F), 메뉴·검증·대시보드 링크.
+- 화면 수치(실제 Snapshot, T3·T4 산출물 대조 테스트 통과): 22 Case(악성 15·정상 7), 최초 동결 평가 Unseen 3/6,
+  자체 YARA 6·Sigma 6, 재현 264/264; 악성 Sigma 공개 원시 14·샘플 관련 1·트리 외부만 13, 자체 8/8; 통합 1/15·
+  11/15·11/15, 자체만 10; 광범위 YARA 749 파일·2,099 룰·16,478 상태; Unseen 입력 YARA 0/6·2/6, 샘플 관련 Sigma
+  0/5·2/5, 통합 0/6·3/6, CASE-0018 Sigma 평가 불가; 정상군 원시 5/7·0/7(평가 가능 YARA 2·Sigma 5); S1·S2와 증거
+  위험은 T4와 같음.
+- 검증: 신규 UI 테스트 19, 실험 테스트 28(실제 대조 1은 `RC_REAL_OUTPUTS` 지정 시), 전체 회귀 787 passed·1 skipped(실제 대조 테스트, 별도 실행 통과),
+  ruff·mypy(src, 실험, 신규 테스트) 통과. DB SHA-256·테이블 스냅숏, manifest, T3·T4 산출물 해시 변화 없음.
+  `mypy src tests` strict의 기존 테스트 25건(이 브랜치에서 바뀌지 않은 7개 파일)은 범위 밖으로 남긴다.
+- 화면 확인: 실제 Snapshot으로 UI 실행, 스크린숏은 저장소 밖 `workbench-ruleset-compare/t5-screenshots/`.
+- 다음: T6 최종 통합·기능 동결(승인 대상). main 병합·iframe 브랜치 병합·로컬 main 재설정·릴리스 태그는 미승인.
+
 ## 2026-11-18 ADR-031 최종 버전 범위 (진행 중)
 
 Status: `in_progress` — 1단계(확정 사항 + 확정 기반 보고서) 완료

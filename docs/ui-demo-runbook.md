@@ -60,3 +60,20 @@ The pre-generated full Markdown report is located at:
 
 Optional: open `CASE-0002` briefly to show the explicit empty state. Do not expose
 the browser through port forwarding or change the loopback-only binding.
+
+## Optional: Research Evaluation (T5)
+
+Shows stored post-hoc rule comparison and policy simulation results read-only. It
+needs the analysis Project and a snapshot generated outside the repository (see
+`experiments/ruleset_compare/README.md`, section T5); never commit the snapshot.
+
+```powershell
+uv run workbench ui serve ..\workbench-eval --port 8080 --research-snapshot ..\workbench-ruleset-compare\research-snapshot-v1.json
+```
+
+Open `http://127.0.0.1:8080/validation` → **연구 평가 (Research Evaluation)**.
+Walk sections A (initial frozen evaluation vs later post-hoc work), B (Raw match
+and Sample-related match tables), C (Unseen and benign with denominators), D (S1
+and S2, Hypothetical upper bound, "Verified savings: not validated"), E (evidence
+risk) and F (basis and limitations). Without `--research-snapshot` the page shows
+the `not_configured` state and every other page works unchanged.

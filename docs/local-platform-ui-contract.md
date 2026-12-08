@@ -21,8 +21,12 @@ features, authentication, or remote access.
 ## Start command
 
 ```text
-workbench ui serve [ROOT] [--port PORT]
+workbench ui serve [ROOT] [--port PORT] [--research-snapshot SNAPSHOT_JSON]
 ```
+
+`--research-snapshot` optionally names a Research Evaluation snapshot file chosen
+by the local operator. It is read on each request of `/research-evaluation` only;
+the browser can never choose or see a file path.
 
 `ROOT` defaults to the current directory and must already be a valid v1 or v2
 Project. `PORT` defaults to 8080 and must be 1 through 65535. The Project is
@@ -53,6 +57,7 @@ validated before Waitress binds to `127.0.0.1`. There is no `--host` option.
 | GET | `/detection` | Rules, Benchmarks with members, and Validation runs of the Project |
 | GET | `/rules/<rule-id>` | Rule versions, rule text, version comparison and runs |
 | GET | `/validation/<run-id>` | One Validation run with per-Case outcome and match evidence |
+| GET | `/research-evaluation` | Read-only Research Evaluation summary from the configured snapshot (see below) |
 
 The Artifact view includes display ID, kind, neutral classification, SHA-256,
 size, and creation time. Provenance, when present, adds original filename,
@@ -122,6 +127,36 @@ state-changing route of the UI remains manual evidence registration.
   unchanged.
 - Any unreadable record (for example an invalid static result) fails the whole
   page with 422 and a stable code; a partial analysis is never rendered.
+
+## Research Evaluation view (T5)
+
+`GET /research-evaluation` renders a versioned snapshot
+(`format = workbench-research-evaluation-snapshot`, `schema_version = 1`, at most
+8 MiB) built offline by `experiments/ruleset_compare ... snapshot` from verified
+stored outputs. The page never runs an evaluation, a VM or an LLM, and never skips
+an analysis.
+
+| State | When | Shown |
+|---|---|---|
+| `not_configured` | no `--research-snapshot` | how to configure it |
+| `invalid` | missing or unreadable file, not JSON, wrong format, required field missing, a path-like value | state and field names only |
+| `unsupported_schema` | `schema_version` not supported | state only |
+| `project_mismatch` | `project.internal_id` differs from the served Project's ULID | state only; no results of the other Project |
+| `empty` | no Cases or no results | state only |
+| `loaded` | otherwise | sections A–F |
+
+Sections: A overview (initial frozen evaluation vs later post-hoc evaluations),
+B public / own / combined sets with Raw match and Sample-related match in separate
+tables and the public YARA scale (files, rules, file × Case statuses), C Unseen and
+benign comparison with evaluable denominators and Not evaluable Cases, D policy
+simulation with S1 and S2 separate, P0 baseline, Hypothetical upper bound and
+"Verified savings: not validated", E evidence risk of static candidates, F basis
+(tool commits, manifest, integrity checks) and limitations.
+
+Every number comes from the snapshot; a missing value is shown as "기록 없음",
+never 0. Match counts are not detection rates. The page shows no file system path,
+sample hash, sample, Artifact or log content, external rule text, key or personal
+data. Other pages are unaffected by any snapshot error.
 
 ## Upload and compatibility
 

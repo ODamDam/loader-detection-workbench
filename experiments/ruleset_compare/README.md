@@ -162,6 +162,26 @@ VM·LLM 검토 후보가 되었을지와 그때 확보하지 못했을 증거를
 `scenarios.{S1,S2}.policies.{P0,P1_family,P1_broad,P2}`의 군별 분류, VM 상한, 검증 절감, LLM, 증거 누락 위험,
 정상군, 검사 비용; `rule_timing`, `counts_semantics`, `denominators`, `limitations`), `summary.md`.
 
+## 연구 평가 Snapshot과 UI (T5)
+
+검증된 T3·T4 산출물에서 UI용 Snapshot(`schema_version` 1, 집계만)을 만든다. 입력 산출물·DB를 다시 해시해
+정책 시뮬레이션 입력과 같은지, manifest·DB 해시와 사후 분석 병합 충돌이 없는지 확인한 뒤 쓴다. 출력은 Project·
+저장소·입력 디렉터리 밖이어야 하며 이미 있으면 거부한다. 경로 형태 값이나 `sources` 밖의 64자리 16진수 값이 있으면
+쓰지 않는다. Snapshot은 저장소에 넣지 않는다.
+
+```powershell
+$O = "..\workbench-ruleset-compare"
+.venv\Scripts\python.exe experiments\ruleset_compare\src\compare_rulesets.py snapshot `
+  --manifest ..\workbench-public-rules\frozen\ruleset-manifest-v1.json --project ..\workbench-eval `
+  --run $O\full-v1 --run $O\full-v1-broad --posthoc $O\posthoc-v1-base --posthoc $O\posthoc-v1-broad `
+  --policy $O\policy-simulation-v1 --output $O\research-snapshot-v1.json
+uv run workbench ui serve ..\workbench-eval --port 8080 --research-snapshot $O\research-snapshot-v1.json
+```
+
+브라우저에서 `http://127.0.0.1:8080/research-evaluation`을 연다(호스트는 `127.0.0.1`만 허용). 실제 산출물과
+Snapshot 수치 대조:
+`$env:RC_REAL_OUTPUTS = $O; .venv\Scripts\python.exe -m pytest experiments\ruleset_compare\tests -k real_snapshot`.
+
 ## 알려진 한계
 
 - Sigma 필드 매핑 pipeline이 없다. SigmaHQ 필드명이 Sysmon EventData 이름과 같다는 전제이다.
