@@ -31,6 +31,8 @@ from rc_engine import (
     load_case,
 )
 from rc_manifest import build_manifest, load_frozen, sha256_file, write_frozen
+from rc_policy import SIM_NOTE, render_policy_md, rule_pools, screen, simulate
+from rc_policy_data import load_records, sysmon_counts
 from rc_posthoc import render_provenance_md, summarize_provenance
 from rc_project import ProjectReader
 from rc_provenance import POSTHOC_NOTE, provenance_rows
@@ -456,6 +458,178 @@ def cmd_posthoc(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_posthoc(posthoc_dir: Path) -> dict[str, Any]:
+    def read(name: str) -> Any:
+        return json.loads((posthoc_dir / name).read_text(encoding="utf-8"))
+
+    return {
+        "dir": posthoc_dir,
+        "hashes": {
+            p.name: sha256_file(p) for p in sorted(posthoc_dir.iterdir()) if p.is_file()
+        },
+        "meta": read("posthoc.json"),
+        "raw": read("summary-raw.json"),
+        "prov": read("summary-provenance.json"),
+    }
+
+
+def _input_hashes(dirs: list[Path], db: Path) -> dict[str, Any]:
+    return {
+        "dirs": {
+            d.name: {p.name: sha256_file(p) for p in sorted(d.iterdir()) if p.is_file()}
+            for d in dirs
+        },
+        "project_db": sha256_file(db),
+    }
+
+
+def check_policy_inputs(
+    manifest_sha: str,
+    db_sha: str,
+    runs: list[dict[str, Any]],
+    posthocs: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[str]]:
+    """Pick the post-hoc output that holds every set; list integrity problems."""
+    problems: list[str] = []
+    run_hashes = {run["dir"].name: run["hashes"] for run in runs}
+    for run in runs:
+        if run["run"]["manifest_sha256"] != manifest_sha:
+            problems.append(f"{run['dir'].name}: different manifest")
+    for post in posthocs:
+        meta = post["meta"]
+        name = post["dir"].name
+        if meta["manifest_sha256"] != manifest_sha:
+            problems.append(f"{name}: different manifest")
+        if meta["project_db_sha256"] != db_sha:
+            problems.append(f"{name}: project database changed since it was made")
+        for source in meta["source_runs"]:
+            if source["name"] not in run_hashes:
+                problems.append(f"{name}: source run {source['name']} not given")
+            elif source["file_sha256"] != run_hashes[source["name"]]:
+                problems.append(f"{name}: source run {source['name']} files changed")
+    full = [p for p in posthocs if "public_yara_broad" in p["meta"]["groups"]]
+    if not full:
+        raise SystemExit("no post-hoc output covers the broad YARA run")
+    primary = full[0]
+    for post in posthocs:
+        status = post["raw"]["case_status"]
+        for name, views in status.items():
+            for view, cases in views.items():
+                if primary["raw"]["case_status"][name][view] != cases:
+                    problems.append(f"{post['dir'].name}: {name}/{view} differs")
+    return primary, problems
+
+
+def cmd_policy(args: argparse.Namespace) -> int:
+    started = time.perf_counter()
+    if args.output.exists():
+        raise SystemExit(f"output {args.output} already exists")
+    repo_root = Path(__file__).resolve().parents[3]
+    for forbidden in (args.project, repo_root, *args.run, *args.posthoc):
+        if _inside(args.output, forbidden):
+            raise SystemExit(f"output must be outside {forbidden}")
+    manifest = load_frozen(args.manifest)
+    manifest_sha = (
+        args.manifest.with_suffix(".sha256").read_text(encoding="ascii").split()[0]
+    )
+    db = args.project / "project.db"
+    before = _input_hashes([*args.run, *args.posthoc], db)
+    runs = [_load_run(run_dir) for run_dir in args.run]
+    posthocs = [_load_posthoc(d) for d in args.posthoc]
+    primary, problems = check_policy_inputs(
+        manifest_sha, before["project_db"], runs, posthocs
+    )
+    merged = merge_runs(runs)
+    if merged["conflicts"]:
+        problems.append(f"{len(merged['conflicts'])} conflicting rule results")
+    cases = runs[0]["cases"]
+    reader = ProjectReader(args.project)
+    live = {c.case_id: c for c in reader.cases()}
+    for case in cases:
+        stored = [e["artifact_id"] for e in case["evidence"]]
+        if [e.artifact_id for e in live[case["case_id"]].evidence] != stored:
+            problems.append(f"{case['case_id']} evidence changed since the run")
+    # Per-rule screening must reproduce the stored set-level static statuses.
+    pools = rule_pools(manifest)
+    own_initial = {k for k, r in pools["own"].items() if not r.get("post_hoc")}
+    stored = primary["raw"]["case_status"]
+    for set_name, keys in (
+        ("A", pools["family"]),
+        ("A_plus", pools["broad"]),
+        ("B", set(pools["own"])),
+        ("B_initial", own_initial),
+    ):
+        for case in cases:
+            got = screen(case, keys, merged["results"])["status"]
+            want = stored[set_name]["yara_input"][case["case_id"]]
+            if got != want:
+                problems.append(f"{set_name} {case['case_id']}: {got} != {want}")
+    if problems:
+        raise SystemExit("input integrity check failed:\n" + "\n".join(problems))
+
+    records = load_records(db)
+    malware = {c["case_id"] for c in cases if c["kind"] == "malware"}
+    sysmon = sysmon_counts(reader, malware)
+    decisions, summary = simulate(
+        manifest=manifest,
+        cases=cases,
+        results=merged["results"],
+        raw=primary["raw"],
+        prov=primary["prov"],
+        records=records,
+        sysmon=sysmon,
+    )
+    meta = {
+        "format": "workbench-policy-simulation",
+        "note": SIM_NOTE,
+        "generated_at": _now(),
+        "tool_git_head": _git_head(),
+        "manifest_sha256": manifest_sha,
+        "project_db_sha256": before["project_db"],
+        "inputs": before["dirs"],
+        "primary_posthoc": primary["dir"].name,
+        "integrity_checks": [
+            "manifest hash of every run and post-hoc output",
+            "post-hoc source run file hashes equal the given run files",
+            "project database hash equals the post-hoc outputs",
+            "post-hoc outputs agree on every shared set, view and Case",
+            "Case evidence unchanged since the runs",
+            "per-rule input-file screening reproduces stored A, A_plus, B, B_initial"
+            " yara_input statuses",
+        ],
+        "skip_decision_tables": records["skip_decision_tables"],
+        "llm_cost_columns": records["llm_cost_columns"],
+        "sysmon_read_errors": sorted(a for a, s in sysmon.items() if "error" in s),
+    }
+    summary = {
+        "format": "workbench-policy-simulation-summary",
+        "schema_version": 1,
+        "note": SIM_NOTE,
+        "generated_at": meta["generated_at"],
+        "tool_git_head": meta["tool_git_head"],
+        "manifest_sha256": manifest_sha,
+        **summary,
+    }
+    args.output.mkdir(parents=True)
+
+    def write(name: str, data: str) -> None:
+        (args.output / name).write_text(data, encoding="utf-8")
+
+    with (args.output / "case-decisions.jsonl").open("w", encoding="utf-8") as out:
+        for row in decisions:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    write("summary.json", json.dumps(summary, ensure_ascii=False, indent=1))
+    write("summary.md", render_policy_md(summary, meta))
+    after = _input_hashes([*args.run, *args.posthoc], db)
+    meta["inputs_unchanged_after_simulation"] = after == before
+    meta["wall_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    write("simulation.json", json.dumps(meta, ensure_ascii=False, indent=1))
+    if after != before:
+        raise SystemExit("inputs changed during the simulation")
+    print(f"policy -> {args.output}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -485,6 +659,13 @@ def main(argv: list[str] | None = None) -> int:
     post.add_argument("--run", type=Path, action="append", required=True)
     post.add_argument("--output", type=Path, required=True)
     post.set_defaults(func=cmd_posthoc)
+    policy = sub.add_parser("policy")
+    policy.add_argument("--manifest", type=Path, required=True)
+    policy.add_argument("--project", type=Path, required=True)
+    policy.add_argument("--run", type=Path, action="append", required=True)
+    policy.add_argument("--posthoc", type=Path, action="append", required=True)
+    policy.add_argument("--output", type=Path, required=True)
+    policy.set_defaults(func=cmd_policy)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result

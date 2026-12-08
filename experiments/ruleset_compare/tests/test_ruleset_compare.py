@@ -877,3 +877,400 @@ def test_posthoc_merges_broad_run_without_touching_source_runs(tmp_path: Path) -
                 str(base / "x"),
             ]
         )
+
+
+# -- T4 policy simulation (offline, synthetic records) -----------------------------
+
+
+def _ev(artifact: str, origin: str) -> dict[str, str]:
+    return {"artifact_id": artifact, "origin": origin}
+
+
+def _run_rec(run: str, case: str, status: str, seconds: float, **extra: Any) -> Any:
+    return {
+        "run_id": run,
+        "case_id": case,
+        "profile": extra.pop("profile", "sample"),
+        "status": status,
+        "started_at": "2026-11-01T00:00:00Z",
+        "finished_at": "2026-11-01T00:10:00Z",
+        "seconds": seconds,
+        "error_code": None if status == "succeeded" else "GUEST_EXECUTION_FAILED",
+        "event_count": extra.pop("event_count", None),
+    }
+
+
+def _policy_world() -> dict[str, Any]:
+    """Five Cases: dev, two unseen, a benign with a reference file, a benign
+    without files. ``own-new`` was frozen after the unseen Cases arrived."""
+    manifest = {
+        "frozen_at": "2026-12-08T00:00:00Z",
+        "repositories": [{"id": "pub", "commit_date": "2026-12-07T00:00:00Z"}],
+        "rules": [
+            _rule("fam", "public", "yara", "public_yara_family"),
+            _rule("broad", "public", "yara", "public_yara_broad", rule_count=3),
+            _rule(
+                "own-old", "own", "yara", "own_yara", frozen_at="2026-11-10T00:00:00Z"
+            ),
+            _rule(
+                "own-new",
+                "own",
+                "yara",
+                "own_yara",
+                frozen_at="2026-11-25T00:00:00Z",
+                post_hoc=True,
+            ),
+            _rule(
+                "own-sig", "own", "sigma", "own_sigma", frozen_at="2026-11-10T00:00:00Z"
+            ),
+        ],
+    }
+    cases: list[dict[str, Any]] = [
+        {
+            "case_id": "CASE-0001",
+            "kind": "malware",
+            "group": "dev_detailed",
+            "evidence": [
+                _ev("ART-1", "input"),
+                _ev("ART-2", "sysmon"),
+                _ev("ART-3", "vm_collected"),
+            ],
+        },
+        {
+            "case_id": "CASE-0002",
+            "kind": "malware",
+            "group": "unseen",
+            "evidence": [_ev("ART-4", "input"), _ev("ART-5", "sysmon")],
+        },
+        {
+            "case_id": "CASE-0003",
+            "kind": "malware",
+            "group": "unseen",
+            "evidence": [_ev("ART-6", "input")],
+        },
+        {
+            "case_id": "CASE-0004",
+            "kind": "benign",
+            "group": "benign",
+            "evidence": [_ev("ART-7", "benign_reference")],
+        },
+        {"case_id": "CASE-0005", "kind": "benign", "group": "benign", "evidence": []},
+    ]
+    ids = [c["case_id"] for c in cases]
+    results = [_res("fam", "yara", c, NO_MATCH, eval_ms=1.0) for c in ids]
+    results += [_res("broad", "yara", c, NO_MATCH, eval_ms=10.0) for c in ids]
+    results += [
+        # matched only a VM-collected file: never a static candidate
+        _res("own-old", "yara", "CASE-0001", MATCH, matched={"ART-3": ["r"]}),
+        _res("own-old", "yara", "CASE-0002", MATCH, matched={"ART-4": ["r"]}),
+        _res("own-old", "yara", "CASE-0003", NO_MATCH),
+        _res("own-old", "yara", "CASE-0004", MATCH, matched={"ART-7": ["r"]}),
+        _res("own-old", "yara", "CASE-0005", NOT_EVALUABLE),
+        _res("own-new", "yara", "CASE-0003", MATCH, matched={"ART-6": ["r"]}),
+        # a Sigma match on dynamic evidence is not a static screen
+        _res("own-sig", "sigma", "CASE-0003", MATCH),
+    ]
+    results += [_res("own-new", "yara", c, NO_MATCH) for c in ids if c != "CASE-0003"]
+    views = ("sigma", "yara_collected")
+    raw: dict[str, Any] = {
+        "case_status": {
+            s: {v: {c: NO_MATCH for c in ids} for v in views}
+            for s in ("A", "B", "B_initial")
+        }
+    }
+    raw["case_status"]["B"]["yara_collected"]["CASE-0001"] = MATCH
+    prov: dict[str, Any] = {
+        "case_status_sigma_sample": {
+            s: {c: NO_MATCH for c in ids} for s in ("A", "B", "B_initial")
+        },
+        "coverage": {"A": {"all": {"targets": 5, "sigma_evaluable": 3, "x": 1}}},
+    }
+    prov["case_status_sigma_sample"]["B"]["CASE-0001"] = "SAMPLE_MATCH"
+    records = {
+        "registered_at": {
+            "CASE-0001": "2026-11-01T00:00:00Z",
+            "CASE-0002": "2026-11-20T00:00:00Z",
+            "CASE-0003": "2026-11-21T00:00:00Z",
+            "CASE-0004": "2026-11-01T00:00:00Z",
+            "CASE-0005": "2026-11-01T00:00:00Z",
+        },
+        "artifacts": {"ART-8": {"kind": "static"}},
+        "vm_runs": [
+            _run_rec("VMR-0001", "CASE-0001", "failed", 50),
+            _run_rec("VMR-0002", "CASE-0001", "succeeded", 100, event_count=40),
+            _run_rec("VMR-0003", "CASE-0002", "succeeded", 200, event_count=20),
+            _run_rec("VMR-0004", "CASE-0003", "failed", 30),
+            _run_rec(
+                "VMR-0005", "CASE-0004", "succeeded", 40, profile="benign_scenario"
+            ),
+        ],
+        "llm_analyses": [
+            {
+                "analysis_id": "AIA-0001",
+                "case_id": "CASE-0001",
+                "provider": "p",
+                "model": "m",
+                "created_at": "2026-11-02T00:00:00Z",
+                "input": {"sysmon_artifacts": 1, "sysmon_records": 40},
+                "translation_requests": 1,
+                "translation_items": 4,
+            },
+        ],
+        "findings": [
+            {
+                "finding_id": f"FND-{i}",
+                "case_id": "CASE-0001",
+                "kind": kind,
+                "state": "confirmed",
+                "evidence": ev,
+                "refs": refs,
+            }
+            for i, kind, ev, refs in (
+                (1, "evidence", ["ART-2:10"], []),
+                (2, "evidence", ["ART-8"], []),
+                (3, "evidence", ["ART-1", "ART-2:5"], []),
+                (4, "link", [], ["FND-1", "FND-2"]),
+                (5, "mechanism", [], ["FND-2"]),
+                (6, "hypothesis", [], []),
+                (7, "evidence", ["ART-99"], []),
+            )
+        ],
+        "benchmarks": {
+            "CASE-0001": [{"benchmark": "BMK-1", "role": "dev", "frozen_at": None}],
+            "CASE-0002": [{"benchmark": "BMK-4", "role": "unseen", "frozen_at": "x"}],
+        },
+        "llm_cost_columns": [],
+        "skip_decision_tables": [],
+    }
+    sysmon = {
+        "ART-2": {"case_id": "CASE-0001", "records": 40, "sample_related_records": 7},
+        "ART-5": {"case_id": "CASE-0002", "records": 20, "sample_related_records": 3},
+    }
+    return {
+        "manifest": manifest,
+        "cases": cases,
+        "results": results,
+        "raw": raw,
+        "prov": prov,
+        "records": records,
+        "sysmon": sysmon,
+    }
+
+
+def _simulated() -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, Any]]:
+    from rc_policy import simulate
+
+    decisions, summary = simulate(**_policy_world())
+    return {(d["scenario"], d["case_id"]): d for d in decisions}, summary
+
+
+def test_policy_s1_uses_only_rules_frozen_before_registration() -> None:
+    by, summary = _simulated()
+    assert summary["rule_timing"]["s1_cutoff"] == "2026-11-20T00:00:00Z"
+    assert summary["rule_timing"]["own_yara"]["own-new"]["in_s1"] is False
+    assert {d[1] for d in by if d[0] == "S1"} == {
+        "CASE-0002",
+        "CASE-0003",
+        "CASE-0004",
+        "CASE-0005",
+    }
+    s1 = by["S1", "CASE-0002"]["policy"]["P2"]
+    assert (s1["category"], s1["temporal"]) == (
+        "STATIC_MATCH",
+        "verified_before_registration",
+    )
+    assert by["S1", "CASE-0002"]["rule_development"]["independent_evaluation"]
+    # the rule written later is not available to the new-input scenario ...
+    assert by["S1", "CASE-0003"]["policy"]["P2"]["category"] == "ADDITIONAL_ANALYSIS"
+    # ... but is used, and marked post-hoc, when stored data is re-analysed
+    s2 = by["S2", "CASE-0003"]["policy"]["P2"]
+    assert (s2["category"], s2["temporal"]) == ("STATIC_MATCH", "post_hoc_reanalysis")
+    assert by["S2", "CASE-0003"]["own_initial_vs_current"]["differs"] is True
+    assert not by["S2", "CASE-0001"]["rule_development"]["independent_evaluation"]
+    # public rules were acquired after every Case
+    assert by["S1", "CASE-0002"]["static"]["public_broad"]["temporal"] == (
+        "post_hoc_snapshot"
+    )
+
+
+def test_policy_static_screen_ignores_collected_files_and_sigma() -> None:
+    by, _ = _simulated()
+    dev = by["S2", "CASE-0001"]
+    assert dev["static"]["own"]["status"] == NO_MATCH  # only ART-3 (collected) hit
+    assert dev["policy"]["P2"]["category"] == "RECORD_REUSE"
+    assert dev["policy"]["P2"]["reuse_sufficiency"] == "unverified"
+    assert dev["evidence_at_risk"]["collected_file_yara"]["B"] == MATCH
+    # S1 Sigma match on CASE-0003 does not make it a static candidate
+    assert not by["S1", "CASE-0003"]["policy"]["P2"]["vm_review_candidate"]
+    # record reuse is a P2 option of the re-analysis scenario only
+    assert all(
+        d["policy"][p]["category"] != "RECORD_REUSE"
+        for (scenario, _), d in by.items()
+        for p in ("P1_family", "P1_broad", "P2")
+        if scenario == "S1" or p != "P2"
+    )
+
+
+def test_policy_vm_runs_counted_once_and_bound_is_not_savings() -> None:
+    from rc_policy import vm_bound
+
+    run = _run_rec("VMR-0009", "CASE-0001", "succeeded", 100)
+    once = vm_bound({"VMR-0009"}, [run, dict(run)])
+    assert (once["runs"], once["seconds_total"]) == (["VMR-0009"], 100)
+    _, summary = _simulated()
+    p2 = summary["scenarios"]["S2"]["policies"]["P2"]
+    assert p2["vm_review_candidates"] == ["CASE-0001", "CASE-0002", "CASE-0003"]
+    bound = p2["vm_upper_bound"]
+    assert bound["runs"] == ["VMR-0001", "VMR-0002", "VMR-0003", "VMR-0004"]
+    assert (bound["seconds_succeeded"], bound["seconds_failed"]) == (300, 80)
+    assert "upper bound" in bound["label"]
+    assert p2["vm_upper_bound_static_only"]["runs"] == ["VMR-0003", "VMR-0004"]
+    saved = p2["verified_savings"]
+    assert (saved["status"], saved["vm_seconds"], saved["approved_skip_records"]) == (
+        "unverified",
+        0.0,
+        0,
+    )
+    p0 = summary["scenarios"]["S2"]["policies"]["P0"]
+    assert len(p0["vm"]["runs"]) == 5 and p0["vm"]["seconds_total"] == 420
+
+
+def test_policy_llm_counts_without_cost() -> None:
+    by, summary = _simulated()
+    p2 = summary["scenarios"]["S2"]["policies"]["P2"]
+    assert p2["llm_review_candidates"] == ["CASE-0001"]
+    assert p2["llm_analyses_linked"] == ["AIA-0001"]
+    assert p2["llm_cost"] == {"status": "not_recorded", "cost_columns": []}
+    call = by["S2", "CASE-0001"]["llm_analyses"][0]
+    assert call["evidence_at_call"]["sysmon_artifacts"] == 1
+    assert call["after_successful_vm_run"] is True
+
+
+def test_policy_findings_follow_recorded_links_only() -> None:
+    from rc_policy import classify_findings
+
+    world = _policy_world()
+    got = {
+        f["finding_id"]: f["dependency"]
+        for f in classify_findings(
+            world["records"]["findings"],
+            world["cases"][0],
+            world["records"]["artifacts"],
+        )
+    }
+    assert got == {
+        "FND-1": "dynamic_only",
+        "FND-2": "static_only",
+        "FND-3": "mixed",
+        "FND-4": "derived_dynamic",
+        "FND-5": "derived_static",
+        "FND-6": "undetermined",  # no recorded link: no invented score
+        "FND-7": "undetermined",  # unknown artifact
+    }
+    by, _ = _simulated()
+    risk = by["S2", "CASE-0001"]["evidence_at_risk"]
+    assert risk["sample_related_records"] == 7
+    assert risk["sigma_sample"]["B"] == "SAMPLE_MATCH"
+    assert risk["llm_analyses_with_vm_evidence"] == ["AIA-0001"]
+
+
+def test_policy_keeps_benign_matches_and_not_evaluable() -> None:
+    by, summary = _simulated()
+    for scenario in ("S1", "S2"):
+        p2 = summary["scenarios"][scenario]["policies"]["P2"]
+        assert p2["benign"] == {
+            "static_matches": ["CASE-0004"],
+            "not_evaluable": ["CASE-0005"],
+        }
+        assert "CASE-0004" not in p2["vm_review_candidates"]
+    assert by["S2", "CASE-0004"]["evidence_at_risk"] is None
+    groups = summary["scenarios"]["S2"]["policies"]["P1_broad"]["per_group"]
+    assert groups["benign"]["static_evaluable"] == 1
+    assert groups["benign"]["categories"]["NOT_EVALUABLE"] == ["CASE-0005"]
+    assert "3 individual YARA rules" in summary["counts_semantics"]["broad_status_rows"]
+    assert summary["denominators"]["A"]["all"] == {"targets": 5, "sigma_evaluable": 3}
+
+
+def test_policy_command_checks_inputs_and_changes_nothing(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    rules_root = _rules_root(tmp_path)
+    frozen = tmp_path / "frozen" / "manifest.json"
+    common = ["--rules-root", str(rules_root), "--project", str(project)]
+    main(["freeze", *common, "--output", str(frozen)])
+    base, broad = tmp_path / "base", tmp_path / "broad"
+    main(["run", "--manifest", str(frozen), *common, "--output", str(base)])
+    main(
+        [
+            "run",
+            "--manifest",
+            str(frozen),
+            *common,
+            "--output",
+            str(broad),
+            "--group",
+            "public_yara_broad",
+        ]
+    )
+    proj = ["--manifest", str(frozen), "--project", str(project)]
+    post_base, post_all = tmp_path / "post-base", tmp_path / "post-all"
+    main(["posthoc", *proj, "--run", str(base), "--output", str(post_base)])
+    main(
+        [
+            "posthoc",
+            *proj,
+            "--run",
+            str(base),
+            "--run",
+            str(broad),
+            "--output",
+            str(post_all),
+        ]
+    )
+    inputs = [base, broad, post_base, post_all]
+    hashes = {d.name: {p.name: _sha(p) for p in d.iterdir()} for d in inputs}
+    db = _sha(project / "project.db")
+
+    out = tmp_path / "policy"
+    args = [
+        "policy",
+        *proj,
+        "--run",
+        str(base),
+        "--run",
+        str(broad),
+        "--posthoc",
+        str(post_base),
+        "--posthoc",
+        str(post_all),
+    ]
+    main([*args, "--output", str(out)])
+    meta = json.loads((out / "simulation.json").read_text(encoding="utf-8"))
+    assert meta["inputs_unchanged_after_simulation"] is True
+    assert meta["primary_posthoc"] == "post-all"
+    assert meta["inputs"]["base"] == hashes["base"]
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["schema_version"] == 1
+    assert set(summary["scenarios"]) == {"S1", "S2"}
+    assert (
+        summary["scenarios"]["S2"]["policies"]["P2"]["verified_savings"]["status"]
+        == "unverified"
+    )
+    rows = (out / "case-decisions.jsonl").read_text(encoding="utf-8").splitlines()
+    assert {json.loads(r)["scenario"] for r in rows} == {"S1", "S2"}
+    md = (out / "summary.md").read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(md):
+        if line.startswith("|---"):
+            assert line.count("|") == md[i - 1].count("|")
+    assert {d.name: {p.name: _sha(p) for p in d.iterdir()} for d in inputs} == hashes
+    assert _sha(project / "project.db") == db
+
+    with pytest.raises(SystemExit, match="already exists"):
+        main([*args, "--output", str(out)])
+    with pytest.raises(SystemExit, match="outside"):
+        main([*args, "--output", str(base / "policy")])
+    # a source run changed after the post-hoc analysis: refuse to simulate
+    with (base / "results.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write("\n")
+    with pytest.raises(SystemExit, match="files changed"):
+        main([*args, "--output", str(tmp_path / "policy-2")])
+    assert not (tmp_path / "policy-2").exists()
