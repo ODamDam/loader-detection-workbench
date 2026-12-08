@@ -164,9 +164,9 @@ def test_report_preview_is_framable_only_by_same_origin(client: FlaskClient) -> 
     for path in (WS + "/report.md", WS + "?tab=report", WS + "/report.pdf"):
         response = _get(client, path)
         assert response.headers["X-Frame-Options"] == "DENY", path
-        assert "frame-ancestors 'none'" in response.headers[
-            "Content-Security-Policy"
-        ], path
+        assert (
+            "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+        ), path
 
     page = _get(client, WS + "?tab=report").text
     frame = re.search(r'<iframe class="report-frame"[^>]*>', page)

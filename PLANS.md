@@ -3,6 +3,46 @@
 > 11월 기준선: Notion「11월 최종 구현 계획 v1 — 2026-11-11~11-22」, ADR-022.
 > 기능 동결 2026-11-22, 11/23–29는 Unseen 평가·버그 수정·문서화만 수행한다.
 
+## 2026-12-09 T6 최종 통합·기능 동결
+
+Status: `completed` — 최종 기능 동결. **이후 신규 기능(탐지 룰, 엔진, 정책 알고리즘, UI) 개발은 하지 않는다.** 남은 일은
+최종보고서·제출 산출물 작성과 문서 오류 수정뿐이다.
+
+| 단계 | 상태 | 기록 |
+|---|---|---|
+| T1 감사 | completed | 기존 평가 데이터·룰·런 점검 |
+| T2 공개·자체 룰 비교 | completed | `24b4dfc`, 결과 `full-v1` |
+| T3 사후 출처 분석·광범위 YARA | completed | `9cd784a`·`62343f4`, `posthoc-v1-base`·`posthoc-v1-broad`·`full-v1-broad` |
+| T4 단계적 분석 정책 시뮬레이션 | completed | `d4665e2`·`4289c2c`, `policy-simulation-v1` |
+| T5 연구 평가 UI | completed | `c4eb684`·`b80c128`·`a70da02`, `research-snapshot-v1.json`(도구 커밋 `c4eb684`) |
+| T6 최종 통합·동결 | completed | 아래 |
+
+- 통합 범위: PR #17(HTML 보고서 미리보기 same-origin framing 수정)을 main에 merge commit `590b08c`로 병합한 뒤,
+  origin/main을 `feat/ruleset-comparison`에 merge(`e17ad30`, 충돌 없음)하고 PR #18을 merge commit으로 main에 병합.
+  squash·rebase·force push·이력 재작성 없음. 실험 도구 커밋은 그대로 남는다.
+- 통합 중 수정: PR #17의 `tests/integration/test_web_workspace.py`가 `ruff format` 기준에 맞지 않아 포맷만 적용.
+- 검증(통합 코드): 전체 회귀 788 passed·1 skipped(수집 789; skip은 `RC_REAL_OUTPUTS` 전용 실제 대조 테스트로 별도 실행 통과; 포맷 적용 뒤 workspace·연구 평가·UI 테스트 37개 재실행 통과), 실험 테스트 28 passed(`RC_REAL_OUTPUTS` 지정, 실제 Snapshot 대조 포함),
+  연구 평가 UI 19·workspace/보고서 미리보기·기존 UI 테스트 포함, 저장소 전체 `ruff check`·`ruff format --check` 통과,
+  mypy(`src`, 실험 코드·테스트, 신규 UI 테스트) 통과. GitHub CI는 설정되어 있지 않다(로컬 검증만).
+- 알려진 제한: `mypy src tests`(strict)의 25건은 기준 커밋 `a88278a`에서도 같은 파일·같은 오류(25건: dict-item 9,
+  attr-defined 4, arg-type 3, index 2, no-untyped-def 2, unused-ignore 2, assignment·misc·no-untyped-call 각 1)로
+  발생하는 기존 오류이며 고치지 않는다.
+- 화면 확인(통합 코드, 실제 Project): 대시보드, 검증(BMK-0004 동결, 결과 표 유지), 연구 평가(T3/T4 수치 일치), CASE-0001
+  보고서 미리보기(sandbox iframe에 HTML 보고서 표시; HTML 보고서 응답만 `frame-ancestors 'self'`/`SAMEORIGIN`,
+  Markdown·일반 페이지 `DENY`), 보고서 별도 열기. Snapshot 미설정 시 `not_configured`와 기존 화면 정상.
+- 데이터 무결성: 분석 DB SHA-256·테이블별 스냅숏(기존 Benchmark·Validation Run·동결 자체 룰 포함), 동결 ruleset
+  manifest, `full-v1`·`full-v1-broad`·`posthoc-v1-base`·`posthoc-v1-broad`·`policy-simulation-v1`, 기존 Research
+  Snapshot 모두 변화 없음. 기존 Snapshot은 통합 코드에서 그대로 읽히므로 재생성하지 않았다.
+- 최종 시연:
+  `uv run workbench ui serve ..\workbench-eval --port 8080 --research-snapshot ..\workbench-ruleset-compare\research-snapshot-v1.json`
+  → `http://127.0.0.1:8080/`(대시보드) → 검증 → 연구 평가 → `CASE-0001` 작업 공간 → 보고서. 자세한 경로는
+  `docs/ui-demo-runbook.md`.
+- 알려진 한계: 공개·자체 룰 비교, 출처 분석, 정책 시뮬레이션은 모두 사후 분석이다. 출처 판정은 프로세스 트리
+  휴리스틱이고, 데이터가 작으며(Unseen 6, 정상 7) 개발 Case는 독립 평가가 아니다. 절감 수치는 검증되지 않은 가상
+  상한이고 LLM 비용 기록은 없다. Sigma 필드 매핑 pipeline이 없다.
+- 동결 기준: PR #18 병합 커밋에 annotated tag `challenge-semester-final-20261209`(기존 태그 없음). 바이너리·분석 DB·
+  샘플·외부 룰 원문을 담은 GitHub Release는 만들지 않는다.
+
 ## 2026-12-08 T2 공개·자체 탐지 룰 비교 (지도교수 피드백 반영)
 
 Status: `completed` — 구현(`24b4dfc`), 전체 22 Case 비교 실행 `full-v1` 완료(2026-12-08)
