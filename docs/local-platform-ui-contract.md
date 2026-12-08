@@ -178,7 +178,10 @@ changing requests. All POST requests require a CSRF token. Jinja autoescaping is
 kept enabled. Responses deny framing, MIME sniffing, cross-site referrer forwarding
 (`Referrer-Policy: same-origin`; `no-referrer` would make browsers send `Origin: null`
 on form POSTs, which the origin check rejects),
-cross-origin resources, objects, external form actions, and caching. Debug mode,
+cross-origin resources, objects, external form actions, and caching. The one
+framing exception is a successful (200) `workspace/report.html` response, which
+allows same-origin framing only (`frame-ancestors 'self'`, `X-Frame-Options:
+SAMEORIGIN`) so the report tab's sandboxed iframe can show it. Debug mode,
 the reloader, proxy headers and raw evidence rendering are not enabled. The only
 downloads are generated reports and the frozen ruleset; no route returns sample or
 evidence bytes. Pages load one same-origin script (`static/workbench.js`, the
